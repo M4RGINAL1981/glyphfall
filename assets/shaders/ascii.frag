@@ -73,6 +73,31 @@ int rampFor(int mat, int level) {
   return r[level];
 }
 
+// Per-material organic parameters: how much each material's glyphs are
+// rotated / scaled / offset. Metal reads as machined precision (small jitter),
+// moss as untamed growth (big jitter), stone as weathered blocks (medium).
+// `breath` adds a time-driven scale pulse (used by magic / water).
+void organicParams(int mat, out float rotAmp, out float scMin, out float scSpan,
+                   out float offAmp, out float breath) {
+  if (mat == MAT_METAL) {
+    rotAmp = 0.30; scMin = 0.75; scSpan = 0.35; offAmp = 0.18; breath = 0.0;
+  } else if (mat == MAT_MOSS) {
+    rotAmp = 1.10; scMin = 0.50; scSpan = 0.95; offAmp = 0.55; breath = 0.04;
+  } else if (mat == MAT_WATER) {
+    rotAmp = 0.85; scMin = 0.60; scSpan = 0.60; offAmp = 0.60; breath = 0.06;
+  } else if (mat == MAT_MAGIC) {
+    rotAmp = 0.95; scMin = 0.65; scSpan = 0.70; offAmp = 0.35; breath = 0.10;
+  } else if (mat == MAT_WOOD) {
+    rotAmp = 0.45; scMin = 0.65; scSpan = 0.55; offAmp = 0.30; breath = 0.0;
+  } else if (mat == MAT_FLESH) {
+    rotAmp = 0.90; scMin = 0.60; scSpan = 0.65; offAmp = 0.40; breath = 0.03;
+  } else if (mat == MAT_GROUND) {
+    rotAmp = 1.30; scMin = 0.45; scSpan = 0.80; offAmp = 0.55; breath = 0.0;
+  } else { // stone
+    rotAmp = 0.55; scMin = 0.65; scSpan = 0.60; offAmp = 0.35; breath = 0.0;
+  }
+}
+
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
@@ -178,11 +203,25 @@ void main() {
   float s3 = hash12(anch + 103.0);
   float s4 = hash12(anch + 157.0);
 
-  float mask = glyphAt(slot, cellUV,
-                       vec4(s0, s1, s2, s3),
-                       0.75,   // rotAmp: +-43 deg
-                       0.55, 0.85,  // scale range 0.55..1.40
-                       0.42,  // position jitter, in cell units (overlaps edges)
+  float rotAmp, scMin, scSpan, offAmp, breath;
+  organicParams(mat, rotAmp, scMin, scSpan, offAmp, breath);
+
+  // Per-material time motion: water drifts sideways like a current, magic
+  // glyphs pulse (scale breath) — both from the stable per-cell hashes so the
+  // motion stays coherent instead of flickering.
+  vec4 rnd = vec4(s0, s1, s2, s3);
+  vec2 uvJ = cellUV;
+  if (mat == MAT_WATER) {
+    float drift = sin(uBO.time * 1.6 + cellIdx.x * 0.31 - cellIdx.y * 0.17);
+    uvJ.x -= 0.08 * drift * (0.5 + rnd.y);
+  }
+  float scPulse = 1.0 + breath * sin(uBO.time * 2.3 + s4 * 6.2831);
+
+  float mask = glyphAt(slot, uvJ,
+                       rnd,
+                       rotAmp,
+                       scMin * scPulse, scSpan * scPulse,
+                       offAmp,
                        1.0);
 
   // Ghost instance: neighbouring ramp level, bigger, fainter, wider jitter —
@@ -190,11 +229,11 @@ void main() {
   // cells so dark areas stay clean.
   if (level >= 2) {
     int slot2 = rampFor(mat, clamp(level + (s4 < 0.5 ? -1 : 1), 0, 9));
-    float g = glyphAt(slot2, cellUV,
+    float g = glyphAt(slot2, uvJ,
                       vec4(s3, s4, s1, s0),
-                      1.25,   // rotAmp: +-72 deg
-                      1.00, 0.60,  // scale range 1.00..1.60
-                      0.50,
+                      rotAmp * 1.6,
+                      scMin * 1.8 * scPulse, scSpan * 0.7,
+                      offAmp * 1.2,
                       0.55);
     mask = max(mask, g);
   }
