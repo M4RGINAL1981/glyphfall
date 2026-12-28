@@ -96,6 +96,7 @@ add_library(glyphfall_core STATIC
   src/core/config/Config.cpp
   src/platform/Window.cpp
   src/platform/Input.cpp
+  src/audio/AudioBus.cpp
 )
 
 target_include_directories(glyphfall_core PUBLIC src)
@@ -115,6 +116,7 @@ target_link_libraries(glyphfall_assets PUBLIC glyphfall_core)
 target_include_directories(glyphfall_core PUBLIC
   src
   ${GLYPHFALL_THIRD_PARTY}/glm
+  ${GLYPHFALL_THIRD_PARTY}/miniaudio
 )
 if(GLYPHFALL_VULKAN_INCLUDE)
   target_include_directories(glyphfall_core PUBLIC ${GLYPHFALL_VULKAN_INCLUDE})

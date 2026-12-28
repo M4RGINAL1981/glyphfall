@@ -20,9 +20,13 @@ enum class Sound : int {
   HitParry,
   PlayerHurt,
   DummyDeath,
+  PlayerDeath,
   RuneAmbient, // looping low arcane pad
   Count
 };
+
+// Convenience alias used by the game layer.
+using SoundId = Sound;
 
 inline const char* toString(Sound s) {
   switch (s) {
@@ -33,6 +37,7 @@ inline const char* toString(Sound s) {
     case Sound::HitParry: return "HitParry";
     case Sound::PlayerHurt: return "PlayerHurt";
     case Sound::DummyDeath: return "DummyDeath";
+    case Sound::PlayerDeath: return "PlayerDeath";
     case Sound::RuneAmbient: return "RuneAmbient";
   }
   return "?";
@@ -58,6 +63,8 @@ public:
   void play(Sound s, float volume = 1.0f);
   // Master volume 0..1; 0 mutes everything (used by the F4 HUD toggle).
   void setMasterVolume(float v);
+  // Toggle the looping rune ambience bed (starts on by default in initialize).
+  void setAmbientOn(bool on);
   float masterVolume() const { return m_masterVolume; }
   bool ready() const { return m_ready; }
 

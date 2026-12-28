@@ -1310,9 +1310,13 @@ void ScenePass::recordReflection(VkCommandBuffer cb, uint32_t frameIndex) {
 
   VkClearValue clears[3] = {};
   {
+    // Deep night-sky blue so unobstructed water reads as water, not a void.
     VkClearColorValue sky{};
+    sky.float32[0] = 0.020f;
+    sky.float32[1] = 0.045f;
+    sky.float32[2] = 0.090f;
     sky.float32[3] = 1.0f;
-    clears[0].color = sky; // dark sky in the reflection
+    clears[0].color = sky;
     clears[1].color = sky;
     clears[2].depthStencil = {1.0f, 0};
   }

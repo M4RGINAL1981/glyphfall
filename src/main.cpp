@@ -14,6 +14,7 @@
 #include "assets/meshes/ProceduralMesh.hpp"
 #include "game/PlayerController.hpp"
 #include "combat/DummyCombatant.hpp"
+#include "audio/AudioBus.hpp"
 #include "ui/HudOverlay.hpp"
 
 #include <SDL3/SDL.h>
@@ -32,6 +33,13 @@ namespace gf = glyphfall;
 
 bool g_showScene = false; // TEMP DEBUG: raw scene without ASCII (toggle F3)
 gf::ui::HudOverlay g_hud;  // HUD overlay (defined here, used by PumpEvents)
+gf::audio::AudioBus g_audio; // procedural SFX bus (miniaudio)
+
+// Audio trigger state (fixed-step edge detection).
+gf::game::PlayerState g_prevPlayerState = gf::game::PlayerState::Idle;
+glm::vec3 g_prevPlayerPos{0.0f, 0.0f, 0.0f};
+float     g_stepAccum      = 0.0f;
+bool      g_prevDummyAlive = true;
 
 namespace {
 
@@ -238,6 +246,12 @@ int main(int argc, char** argv) {
     }
     ascii.setTargets(scene.hdrColorView(), scene.matInfoView());
     ascii.setCellSize(6.5f, 13.0f);
+    if (!g_audio.initialize()) {
+        GF_LOG_WARN("audio", "no audio device — running silent");
+    } else {
+        g_audio.setAmbientOn(true);
+    }
+
     if (!g_hud.init(ctx, window.handle())) {
         GF_LOG_WARN("ui", "HUD disabled (init failed)");
     }
@@ -340,15 +354,49 @@ int main(int argc, char** argv) {
             inf.attackPressed = input.consumeBufferedPress(Action::Attack, 6, input.frame());
             inf.parryPressed = input.consumeBufferedPress(Action::Parry, 6, input.frame());
             const gf::game::HitEvent hit = g_player.step(inf);
-            if (hit.valid) g_dummy.takeHit(hit);
+            if (hit.valid && g_dummy.takeHit(hit)) {
+                g_audio.play(gf::audio::SoundId::HitFlesh, 0.8f);
+            }
             g_dummy.update(gf::game::PlayerController::kFixedDt,
                            g_player.position(), g_player.iFramesActive());
             if (g_dummy.consumeCounterHit()) {
                 if (g_player.parryActive()) {
                     g_player.onParrySuccess();
                     g_dummy.parried();
+                    g_audio.play(gf::audio::SoundId::HitParry, 0.9f);
                 } else {
                     g_player.takeDamage(12.0f);
+                    g_audio.play(gf::audio::SoundId::PlayerHurt, 0.85f);
+                }
+            }
+            // Dummy death / respawn edge.
+            if (!g_dummy.alive() && g_prevDummyAlive) {
+                g_audio.play(gf::audio::SoundId::DummyDeath, 0.9f);
+            }
+            g_prevDummyAlive = g_dummy.alive();
+
+            // --- Audio: state edges + distance-driven footsteps ------------
+            {
+                const auto st = g_player.state();
+                if (st != g_prevPlayerState) {
+                    using PS = gf::game::PlayerState;
+                    using SID = gf::audio::SoundId;
+                    if (st == PS::Roll) g_audio.play(SID::Roll, 0.8f);
+                    else if (st == PS::Attack) g_audio.play(SID::AttackSwing, 0.7f);
+                    else if (st == PS::Dead) g_audio.play(SID::PlayerDeath, 0.9f);
+                    g_prevPlayerState = st;
+                }
+                const glm::vec3 pp = g_player.position();
+                g_stepAccum += glm::distance(pp, g_prevPlayerPos);
+                g_prevPlayerPos = pp;
+                if (st == gf::game::PlayerState::Run) {
+                    const float stride = inf.sprint ? 2.2f : 3.0f;
+                    if (g_stepAccum >= stride) {
+                        g_stepAccum = 0.0f;
+                        g_audio.play(gf::audio::SoundId::Footstep, 0.5f);
+                    }
+                } else {
+                    g_stepAccum = 0.0f;
                 }
             }
             // Arena bounds.
@@ -579,6 +627,7 @@ int main(int argc, char** argv) {
     }
 
     GF_LOG_INFO("boot", "Shutting down");
+    g_audio.shutdown();
     g_hud.shutdown();
     ascii.shutdown();
     scene.shutdown();

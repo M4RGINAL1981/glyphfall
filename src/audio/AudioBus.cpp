@@ -8,10 +8,12 @@
 // integer multiples of 0.5 Hz over the loop length).
 #include "audio/AudioBus.hpp"
 
-#include <core/Log.hpp>
+#include <core/logging/Logger.hpp>
 
+#define MINIAUDIO_IMPLEMENTATION
 #include <miniaudio.h>
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -155,6 +157,25 @@ std::vector<float> synthDeath(uint32_t rate, std::mt19937& rng) {
   return out;
 }
 
+std::vector<float> synthPlayerDeath(uint32_t rate, std::mt19937& rng) {
+  const float dur = 1.20f;
+  std::vector<float> out(static_cast<size_t>(dur * rate));
+  LowPass lp;
+  for (size_t i = 0; i < out.size(); ++i) {
+    const float t = static_cast<float>(i) / rate;
+    const float u = t / dur;
+    // Long descending groan (140 -> 55 Hz) + a floor thud at the end.
+    float f = 140.0f - 85.0f * u;
+    float groan = std::sin(6.2831853f * f * t) * (0.5f + 0.5f * (1.0f - u));
+    groan += 0.35f * std::sin(6.2831853f * f * 1.5f * t);
+    float thud = std::sin(6.2831853f * 48.0f * t) * std::exp(-std::max(0.0f, t - 0.75f) * 9.0f)
+                 * (t > 0.75f ? 1.0f : 0.0f);
+    float n = lp.run(noise(rng), lp.coeff(600.0f, static_cast<float>(rate)));
+    out[i] = groan * 0.55f * std::exp(-t * 2.2f) + thud * 0.9f + n * 0.2f * (1.0f - u);
+  }
+  return out;
+}
+
 std::vector<float> synthRuneLoop(uint32_t rate, std::mt19937& rng) {
   // Exactly 2 s, seamless: every frequency is an integer multiple of 0.5 Hz.
   const float dur = 2.0f;
@@ -263,6 +284,7 @@ bool AudioBus::initialize() {
   m_impl->pcm[static_cast<int>(Sound::HitParry)]    = synthParry(m_impl->rate, rng);
   m_impl->pcm[static_cast<int>(Sound::PlayerHurt)]  = synthHurt(m_impl->rate, rng);
   m_impl->pcm[static_cast<int>(Sound::DummyDeath)]  = synthDeath(m_impl->rate, rng);
+  m_impl->pcm[static_cast<int>(Sound::PlayerDeath)] = synthPlayerDeath(m_impl->rate, rng);
   m_impl->pcm[static_cast<int>(Sound::RuneAmbient)] = synthRuneLoop(m_impl->rate, rng);
   m_impl->ambientOn = true;
 
@@ -305,6 +327,10 @@ void AudioBus::play(Sound s, float volume) {
 
 void AudioBus::mixFrames(float* out, uint32_t frameCount) {
   if (m_ready && m_impl) m_impl->mix(out, frameCount);
+}
+
+void AudioBus::setAmbientOn(bool on) {
+  if (m_impl) m_impl->ambientOn = on;
 }
 
 void AudioBus::setMasterVolume(float v) {
