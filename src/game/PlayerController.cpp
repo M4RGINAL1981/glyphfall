@@ -79,6 +79,12 @@ float PlayerController::attackProgress() const {
   return std::clamp(static_cast<float>(m_stateFrame) / total, 0.0f, 1.0f);
 }
 
+void PlayerController::onParrySuccess() {
+  m_parryTimer = 0;      // parry window spent
+  m_riposteTimer = 90;   // 1.5 s to land the riposte
+  GF_LOG_INFO("player", "PARRY! riposte window open (1.5s, x2 dmg)");
+}
+
 void PlayerController::takeDamage(float amount) {
   if (m_state == PlayerState::Dead) return;
   if (iFramesActive()) {
@@ -101,6 +107,8 @@ void PlayerController::takeDamage(float amount) {
 HitEvent PlayerController::step(const InputFrame& in) {
   HitEvent hit;
   m_stateFrame++;
+  if (m_parryTimer > 0) m_parryTimer--;
+  if (m_riposteTimer > 0) m_riposteTimer--;
 
   // --- Stamina regen ------------------------------------------------------
   const bool acting = m_state == PlayerState::Roll || m_state == PlayerState::Attack;
@@ -129,6 +137,11 @@ HitEvent PlayerController::step(const InputFrame& in) {
         m_yaw = std::atan2(m_rollDir.x, -m_rollDir.z);
         GF_LOG_DEBUG("player", "roll (i-frames %d..%d)", kRollIFrameStart, kRollIFrameEnd);
         break;
+      }
+      // --- Parry ------------------------------------------------------------
+      if (in.parryPressed && m_parryTimer == 0) {
+        m_parryTimer = 10; // ~0.17 s active window
+        GF_LOG_DEBUG("player", "parry raised");
       }
       // --- Start attack ----------------------------------------------------
       if (in.attackPressed && m_stamina >= attackCost(0)) {
@@ -182,6 +195,13 @@ HitEvent PlayerController::step(const InputFrame& in) {
         hit.damage = attackDamage(m_combo);
         hit.knockback = attackKnockback(m_combo);
         hit.valid = true;
+        if (m_riposteTimer > 0) {
+          // Riposte: the parry counter-attack lands twice as hard.
+          hit.damage *= 2.0f;
+          hit.knockback *= 1.5f;
+          m_riposteTimer = 0;
+          GF_LOG_INFO("player", "RIPOSTE!");
+        }
       }
       // Chain: a press inside the window queues the next combo hit.
       if (in.attackPressed && m_combo < 2 &&

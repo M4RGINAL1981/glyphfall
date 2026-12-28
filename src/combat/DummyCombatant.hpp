@@ -29,6 +29,9 @@ public:
   int flashFrames() const { return m_flash; }
   bool attacking() const { return m_state == State::Windup || m_state == State::Swing; }
 
+  // The dummy's swing was parried: long stagger, big pushback, no damage.
+  void parried();
+
   // True exactly once on the swing frame that connects; main.cpp consumes it
   // and applies damage through PlayerController::takeDamage (so i-frames and
   // stagger rules stay in one place).
@@ -45,6 +48,7 @@ private:
   int m_respawn = 0;
   State m_state = State::Idle;
   int m_stateFrame = 0;
+  int m_stagger = 0;  // frames stunned after a parry
   bool m_counterQueued = false;
   bool m_pendingCounter = false;
   glm::vec3 m_velocity{0.0f};   // knockback, decays in update()

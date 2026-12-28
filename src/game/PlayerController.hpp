@@ -22,6 +22,7 @@ struct InputFrame {
   bool sprint = false;         // held
   bool dodgePressed = false;   // edge-triggered (already buffered)
   bool attackPressed = false;  // edge-triggered (already buffered)
+  bool parryPressed = false;   // edge-triggered (already buffered)
   bool lockPressed = false;    // toggle lock-on this step
   glm::vec3 lockDir{0.0f, 0.0f, -1.0f}; // unit XZ dir toward lock target
 };
@@ -60,6 +61,12 @@ public:
 
   // External damage (blocked/ignored while rolling through i-frames).
   void takeDamage(float amount);
+
+  // Parry: a short active window after pressing Parry. When a hit is parried
+  // the caller invokes onParrySuccess() to open the riposte window (next
+  // attack within ~1.5 s deals double damage).
+  bool parryActive() const { return m_parryTimer > 0; }
+  void onParrySuccess();
 
   const glm::vec3& position() const { return m_pos; }
   void setPosition(const glm::vec3& p) { m_pos = p; }
@@ -108,6 +115,8 @@ private:
   float m_stamina = kStaminaMax;
   float m_hp = kHpMax;
   float m_regenTimer = 0.0f;
+  int m_parryTimer = 0;   // frames of active parry window left
+  int m_riposteTimer = 0; // frames of riposte (double damage) window left
   glm::vec3 m_rollDir{0.0f, 0.0f, -1.0f};
   int m_respawnTimer = 0;
   glm::vec3 m_spawn{0.0f};

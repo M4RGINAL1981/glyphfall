@@ -307,13 +307,21 @@ int main(int argc, char** argv) {
             gf::game::InputFrame inf;
             inf.moveDir = moveDir;
             inf.sprint = input.held(Action::Sprint);
-            inf.dodgePressed = input.consumeBufferedPress(Action::Dodge, 6, input.frame()) != 0;
-            inf.attackPressed = input.consumeBufferedPress(Action::Attack, 6, input.frame()) != 0;
+            inf.dodgePressed = input.consumeBufferedPress(Action::Dodge, 6, input.frame());
+            inf.attackPressed = input.consumeBufferedPress(Action::Attack, 6, input.frame());
+            inf.parryPressed = input.consumeBufferedPress(Action::Parry, 6, input.frame());
             const gf::game::HitEvent hit = g_player.step(inf);
             if (hit.valid) g_dummy.takeHit(hit);
             g_dummy.update(gf::game::PlayerController::kFixedDt,
                            g_player.position(), g_player.iFramesActive());
-            if (g_dummy.consumeCounterHit()) g_player.takeDamage(12.0f);
+            if (g_dummy.consumeCounterHit()) {
+                if (g_player.parryActive()) {
+                    g_player.onParrySuccess();
+                    g_dummy.parried();
+                } else {
+                    g_player.takeDamage(12.0f);
+                }
+            }
             // Arena bounds.
             glm::vec3 p = g_player.position();
             p.x = std::clamp(p.x, -22.f, 22.f);
