@@ -14,6 +14,7 @@
 #include "assets/meshes/ProceduralMesh.hpp"
 #include "game/PlayerController.hpp"
 #include "combat/DummyCombatant.hpp"
+#include "ui/HudOverlay.hpp"
 
 #include <SDL3/SDL.h>
 #include <vulkan/vulkan.h>
@@ -30,6 +31,7 @@
 namespace gf = glyphfall;
 
 bool g_showScene = false; // TEMP DEBUG: raw scene without ASCII (toggle F3)
+gf::ui::HudOverlay g_hud;  // HUD overlay (defined here, used by PumpEvents)
 
 namespace {
 
@@ -44,6 +46,7 @@ void PumpEvents(gf::platform::Input& input, bool& running) {
         } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3) {
             g_showScene = !g_showScene; // TEMP DEBUG toggle
         }
+        g_hud.processEvent(e);
         events[count++] = e;
     }
     input.beginFrame(events, count);
@@ -59,6 +62,7 @@ float     g_camYaw     = 0.f;
 gf::game::PlayerController   g_player;
 gf::combat::DummyCombatant   g_dummy;
 bool     g_lockOn      = false; // lock-on to the dummy (Q toggles)
+float    g_fps         = 0.f;   // smoothed FPS for the HUD
 float     g_camDist    = 26.f;   // current (smoothed)
 float     g_camDistGoal = 26.f;  // wheel target
 constexpr float kCamPitch = -1.02f;  // ~58 deg down: readable top-down
@@ -213,6 +217,9 @@ int main(int argc, char** argv) {
     }
     ascii.setTargets(scene.hdrColorView(), scene.matInfoView());
     ascii.setCellSize(6.5f, 13.0f);
+    if (!g_hud.init(ctx, window.handle())) {
+        GF_LOG_WARN("ui", "HUD disabled (init failed)");
+    }
 
     // ---- Game loop (fixed 60 Hz simulation, variable render) ------------
     TimeStep step(60, 5);
@@ -248,6 +255,7 @@ int main(int argc, char** argv) {
                 scene.resize(ctx, newExtent.width, newExtent.height) &&
                 ascii.resize(ctx, newExtent.width, newExtent.height)) {
                 ascii.setTargets(scene.hdrColorView(), scene.matInfoView());
+                g_hud.rebuild(ctx);
                 imageAcquired = false; // old image index is invalid
             } else {
                 GF_LOG_ERROR("vulkan", "Swapchain recreate failed");
@@ -433,6 +441,22 @@ int main(int argc, char** argv) {
             ascii.record(cb, currentImage);
             if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded ascii", loopIter);
 
+            // --- HUD overlay on top of the ASCII output -------------------
+            if (g_hud.valid()) {
+                g_hud.newFrame();
+                gf::ui::HudData hd;
+                hd.hp = g_player.hp();
+                hd.stamina = g_player.stamina();
+                hd.dummyHp = g_dummy.hp();
+                hd.stateName = gf::game::toString(g_player.state());
+                hd.locked = g_lockOn;
+                hd.fps = g_fps;
+                hd.combo = g_player.comboIndex();
+                g_hud.beginDraw(cb, currentImage);
+                g_hud.drawHud(hd);
+                g_hud.endDraw(cb);
+            }
+
             if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
                 GF_LOG_ERROR("vulkan", "vkEndCommandBuffer failed");
                 break;
@@ -509,13 +533,15 @@ int main(int argc, char** argv) {
             GF_LOG_INFO("perf", "loop alive: iter=%d frames=%d acquireOutdated=%d", loopIter, frames, acquireOutdated);
         fpsAccum += dt;
         if (fpsAccum >= 1.0) {
-            GF_LOG_INFO("perf", "fps=%.1f", frames / fpsAccum);
+            g_fps = static_cast<float>(frames / fpsAccum);
+            GF_LOG_INFO("perf", "fps=%.1f", g_fps);
             frames = 0;
             fpsAccum = 0.0;
         }
     }
 
     GF_LOG_INFO("boot", "Shutting down");
+    g_hud.shutdown();
     ascii.shutdown();
     scene.shutdown();
     ctx.shutdown();

@@ -138,6 +138,27 @@ add_library(glyphfall_game STATIC
 target_include_directories(glyphfall_game PUBLIC src)
 target_link_libraries(glyphfall_game PUBLIC glyphfall_assets)
 
+# --- UI library (Dear ImGui 1.93 + SDL3/Vulkan backends) --------------------
+add_library(glyphfall_ui STATIC
+  third_party/imgui/imgui.cpp
+  third_party/imgui/imgui_draw.cpp
+  third_party/imgui/imgui_tables.cpp
+  third_party/imgui/imgui_widgets.cpp
+  third_party/imgui/backends/imgui_impl_sdl3.cpp
+  third_party/imgui/backends/imgui_impl_vulkan.cpp
+  src/ui/HudOverlay.cpp
+)
+target_include_directories(glyphfall_ui PUBLIC
+  src
+  third_party/imgui
+  third_party/imgui/backends
+)
+target_link_libraries(glyphfall_ui PUBLIC glyphfall_core SDL3::SDL3)
+if(MSVC)
+  # Third-party sources: silence warnings, they are not ours to fix.
+  target_compile_options(glyphfall_ui PRIVATE /w)
+endif()
+
 # --- Render library -----------------------------------------------------------
 add_library(glyphfall_render STATIC
   src/render/VulkanContext.cpp
@@ -153,7 +174,7 @@ target_link_libraries(glyphfall_render PUBLIC
 if(EXISTS ${GLYPHFALL_ROOT}/src/main.cpp)
   # Console subsystem: `main()` entry point, logger writes to stdout.
   add_executable(glyphfall src/main.cpp)
-  target_link_libraries(glyphfall PRIVATE glyphfall_core glyphfall_render glyphfall_assets glyphfall_game)
+  target_link_libraries(glyphfall PRIVATE glyphfall_core glyphfall_render glyphfall_assets glyphfall_game glyphfall_ui)
   # Compile scene shaders into assets/shaders/spv before linking the exe.
   glyphfall_compile_shaders(TARGET glyphfall
     SOURCES ${GLYPHFALL_ROOT}/assets/shaders/scene.vert
