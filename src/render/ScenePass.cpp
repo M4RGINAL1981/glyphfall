@@ -649,7 +649,12 @@ bool ScenePass::createPipeline(VulkanContext& ctx) {
   VkPipelineColorBlendAttachmentState blendAtts[2]{};
   blendAtts[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                                 | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-  blendAtts[1].colorWriteMask = 0; // material-info target: written unconditionally by shader
+  // Material-info target MUST be writable: colorWriteMask = 0 discards the
+  // shader's outMatInfo writes and leaves the buffer empty (breaking the
+  // material-aware ASCII pass).
+  blendAtts[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+                                | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+  blendAtts[1].blendEnable = VK_FALSE; // raw writes, no blending
   VkPipelineColorBlendStateCreateInfo cb{};
   cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   cb.attachmentCount = 2;
@@ -716,7 +721,12 @@ void ScenePass::bakeMeshes(const std::vector<assets::Mesh>& meshes,
       std::memcpy(dst + 0, &v.Position, 12);
       std::memcpy(dst + 12, &v.Normal, 12);
       std::memcpy(dst + 24, &v.UV, 8);
-      std::memcpy(dst + 32, &v.Material, 4);
+      // MaterialId is an enum : uint32_t, but the vertex attribute is
+      // R32_SFLOAT — copying the raw integer bits made every id decode as
+      // ~0.0, so the shader saw MAT_STONE everywhere (gray scene, matHist
+      // all-stone). Convert to float before packing.
+      const float matF = static_cast<float>(v.Material);
+      std::memcpy(dst + 32, &matF, 4);
       dst += kVertexStride;
     }
 

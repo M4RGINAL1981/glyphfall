@@ -100,7 +100,7 @@ vec3 tonemap(vec3 c) {
   // the swapchain is an sRGB 8-bit format, so the driver applies the final
   // linear->sRGB encode when the render pass stores (doing pow() here too
   // would double-gamma the image).
-  c *= 2.2; // lift for the dim bonfire vibe; 4.0 blew out every surface to white
+  c *= 1.25; // gentle lift; anything above ~2 washed the whole scene to white
   c = c / (1.0 + c);
   return max(c, vec3(0.0));
 }
@@ -123,7 +123,9 @@ void main() {
   c += texture(uColorTex, uvCenter - off).rgb;
   c /= 5.0;
 
-  int mat = int(round(texture(uMatTex, uvCenter).r * 255.0));
+  // scene.frag packs the material id into .a (rgb = packed normal); reading .r
+  // here used to feed random normal values into the ramp selector.
+  int mat = int(round(clamp(texture(uMatTex, uvCenter).a, 0.0, 1.0) * 255.0));
 
   vec3 tinted = tonemap(c);
   if (uBO.pad1 > 0.5) { outColor = vec4(tinted, 1.0); return; } // TEMP DEBUG

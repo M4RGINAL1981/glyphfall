@@ -27,7 +27,7 @@
 
 namespace gf = glyphfall;
 
-bool g_showScene = true; // TEMP DEBUG: raw scene without ASCII (toggle F3)
+bool g_showScene = false; // TEMP DEBUG: raw scene without ASCII (toggle F3)
 
 namespace {
 
@@ -357,7 +357,9 @@ int main(int argc, char** argv) {
             // scale with swapchain resolution so glyphs stay physically
             // legible on high-DPI / 4K displays (was ~15px on a 4K panel).
             const float resScale = std::max(1.0f, ctx.swapchainExtent().height / 1080.0f);
-            const float cellH = std::clamp((4.0f + g_camDist * 0.42f) * resScale, 8.0f, 64.0f);
+            // Bigger minimum cell: a 16px glyph crushed into a 7px cell turns
+            // into unreadable static; ~20px keeps characters legible.
+            const float cellH = std::clamp((8.0f + g_camDist * 0.55f) * resScale, 18.0f, 72.0f);
             ascii.setCellSize(cellH * 0.5f, cellH);
             ascii.setZoomLod(g_camDist / 26.0f);
             ascii.setTime(elapsed);

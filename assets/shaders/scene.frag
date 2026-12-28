@@ -63,9 +63,9 @@ vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
   if (id == MAT_FLESH) {
     return vec3(0.70, 0.55, 0.45);
   }
-  // MAT_GROUND
+  // MAT_GROUND — deliberately dark and muted so the character/objects pop.
   float n = hash21(floor(worldPos.xz * 1.5));
-  return mix(vec3(0.22, 0.26, 0.16), vec3(0.16, 0.19, 0.11), n);
+  return mix(vec3(0.09, 0.11, 0.06), vec3(0.06, 0.08, 0.045), n);
 }
 
 float materialEmissive(float id) {
