@@ -16,6 +16,7 @@
 #include "game/PlayerController.hpp"
 #include "combat/DummyCombatant.hpp"
 #include "audio/AudioBus.hpp"
+#include "game/Particles.hpp"
 #include "ui/HudOverlay.hpp"
 
 #include <SDL3/SDL.h>
@@ -35,6 +36,9 @@ namespace gf = glyphfall;
 bool g_showScene = false; // TEMP DEBUG: raw scene without ASCII (toggle F3)
 gf::ui::HudOverlay g_hud;  // HUD overlay (defined here, used by PumpEvents)
 gf::audio::AudioBus g_audio; // procedural SFX bus (miniaudio)
+gf::game::ParticleSystem g_particles; // CPU-simmed billboard cinders/motes
+float     g_emberAccum = 0.0f;
+float     g_moteAccum  = 0.0f;
 
 // Audio trigger state (fixed-step edge detection).
 gf::game::PlayerState g_prevPlayerState = gf::game::PlayerState::Idle;
@@ -439,6 +443,10 @@ int main(int argc, char** argv) {
             const gf::game::HitEvent hit = g_player.step(inf);
             if (hit.valid && g_dummy.takeHit(hit)) {
                 g_audio.play(gf::audio::SoundId::HitFlesh, 0.8f);
+                // Sparks fly off the impact point on the dummy's chest.
+                const glm::vec3 chest = g_dummy.position() + glm::vec3{0.f, 1.0f, 0.f};
+                g_particles.burst(chest, 10, 6.0f, 1.0f, 0.45f, 0.07f,
+                                  MaterialId::Ember, gf::game::ParticleKind::Spark);
             }
             g_dummy.update(gf::game::PlayerController::kFixedDt,
                            g_player.position(), g_player.iFramesActive());
@@ -447,14 +455,27 @@ int main(int argc, char** argv) {
                     g_player.onParrySuccess();
                     g_dummy.parried();
                     g_audio.play(gf::audio::SoundId::HitParry, 0.9f);
+                    // Arcane flash at the clash point between the two.
+                    const glm::vec3 mid = (g_player.position() + g_dummy.position()) * 0.5f
+                                        + glm::vec3{0.f, 1.0f, 0.f};
+                    g_particles.burst(mid, 8, 3.0f, 0.7f, 0.8f, 0.09f,
+                                      MaterialId::Magic, gf::game::ParticleKind::Mote);
+                    // (parry clash stays arcane-blue: Magic ramp)
                 } else {
                     g_player.takeDamage(12.0f);
                     g_audio.play(gf::audio::SoundId::PlayerHurt, 0.85f);
+                    g_particles.burst(g_player.position() + glm::vec3{0.f, 1.0f, 0.f},
+                                      6, 5.0f, 0.9f, 0.45f, 0.06f,
+                                      MaterialId::Ember, gf::game::ParticleKind::Spark);
                 }
             }
             // Dummy death / respawn edge.
             if (!g_dummy.alive() && g_prevDummyAlive) {
                 g_audio.play(gf::audio::SoundId::DummyDeath, 0.9f);
+                // Death burst: a fat shower of cinders.
+                const glm::vec3 pos = g_dummy.position() + glm::vec3{0.f, 0.8f, 0.f};
+                g_particles.burst(pos, 24, 7.0f, 1.2f, 0.9f, 0.10f,
+                                  MaterialId::Ember, gf::game::ParticleKind::Ember);
             }
             g_prevDummyAlive = g_dummy.alive();
 
@@ -490,9 +511,23 @@ int main(int argc, char** argv) {
         }
         (void)step.Alpha();
 
+        // --- Particles: ambient embers/motes + simulation -------------------
+        {
+            const float fdt = static_cast<float>(dt);
+            // Bonfire cinders: steady trickle rising from the fire pit.
+            g_particles.emitContinuously(glm::vec3{0.f, 0.75f, 0.f}, 14.0f, fdt,
+                                         1.6f, 0.09f, MaterialId::Ember,
+                                         gf::game::ParticleKind::Ember, g_emberAccum);
+            // Rune-ring motes: slow magic sparks drifting off the inner ring.
+            g_particles.emitContinuously(glm::vec3{6.f, 0.3f, 0.f}, 3.0f, fdt,
+                                         2.2f, 0.07f, MaterialId::Magic,
+                                         gf::game::ParticleKind::Mote, g_moteAccum, 5.5f);
+            g_particles.update(fdt, elapsed);
+        }
+
         // --- Render ----------------------------------------------------------
         // Keep the avatar under the camera target: translate the template and
-        // re-upload dynamic meshes (player + dummy, ~200 tris total).
+        // re-upload dynamic meshes (player + dummy + particles, ~250 tris).
         {
             // Player: rotate the clean template by facing yaw, squash while
             // rolling, then translate to the FSM position.
@@ -514,7 +549,14 @@ int main(int argc, char** argv) {
                 v.Position += g_dummy.position();
                 if (flash) v.Material = MaterialId::Magic;
             }
-            scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh)});
+            // Particles: camera-facing billboards merged into the dynamic mesh.
+            Mesh partMesh;
+            const glm::vec3 camRight =
+                glm::normalize(glm::cross(front, glm::vec3{0.f, 1.f, 0.f}));
+            const glm::vec3 camUp = glm::cross(camRight, front);
+            g_particles.buildMesh(camRight, camUp, partMesh);
+            scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh),
+                                    std::move(partMesh)});
             scene.uploadDynamic();
         }
         if (loopIter < 5)

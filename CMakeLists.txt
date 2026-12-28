@@ -135,6 +135,7 @@ target_link_libraries(glyphfall_core PUBLIC
 # --- Game logic (player FSM, combat) ------------------------------------------
 add_library(glyphfall_game STATIC
   src/game/PlayerController.cpp
+  src/game/Particles.cpp
   src/combat/DummyCombatant.cpp
 )
 target_include_directories(glyphfall_game PUBLIC src)

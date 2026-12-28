@@ -33,6 +33,7 @@ const float MAT_METAL  = 4.0;
 const float MAT_WOOD   = 5.0;
 const float MAT_FLESH  = 6.0;
 const float MAT_GROUND = 7.0;
+const float MAT_EMBER  = 8.0;
 
 // Cheap hash-based surface breakup so flat facets still read as stone/moss.
 float hash21(vec2 p) {
@@ -68,6 +69,9 @@ vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
   if (id == MAT_FLESH) {
     return vec3(0.82, 0.66, 0.54);
   }
+  if (id == MAT_EMBER) {
+    return vec3(1.00, 0.42, 0.10); // hot ember orange
+  }
   // MAT_GROUND — deliberately dark and muted so the character/objects pop.
   float n = hash21(floor(worldPos.xz * 1.5));
   return mix(vec3(0.09, 0.11, 0.06), vec3(0.06, 0.08, 0.045), n);
@@ -76,6 +80,7 @@ vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
 float materialEmissive(float id) {
   if (id == MAT_MAGIC) return 2.5;
   if (id == MAT_WATER) return 0.05;
+  if (id == MAT_EMBER) return 2.2;
   return 0.0;
 }
 
@@ -120,6 +125,12 @@ void main() {
       float sweep = 0.60 + 0.40 * sin(ang * 5.0 - ubo.time * 1.8);
       float rise  = 0.78 + 0.22 * sin(inWorldPos.y * 3.0 - ubo.time * 3.2);
       pulse *= sweep * rise;
+    }
+    if (id == MAT_EMBER) {
+      // Per-cinder flicker: hash of the (moving) position so each spark
+      // crackles independently instead of pulsing in unison.
+      float fl = hash21(floor(inWorldPos.xz * 24.0) + floor(inWorldPos.y * 24.0));
+      pulse *= 0.65 + 0.70 * fl;
     }
     color += albedo * emis * pulse;
   }

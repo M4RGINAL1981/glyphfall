@@ -33,6 +33,7 @@ const int MAT_METAL = 4;
 const int MAT_WOOD  = 5;
 const int MAT_FLESH = 6;
 const int MAT_GROUND = 7;
+const int MAT_EMBER  = 8;
 
 // Per-material luminance -> glyph-slot ramps (slot ids, see AsciiGlyphIndex).
 int rampFor(int mat, int level) {
@@ -68,6 +69,11 @@ int rampFor(int mat, int level) {
     int r[10] = int[10](0, 0, 1, 2, 2, 3, 3, 4, 6, 8);
     return r[level];
   }
+  if (mat == MAT_EMBER) {
+    // fire sparks: tiny bright dots growing into '*'/'A' cinders
+    int r[10] = int[10](0, 1, 17, 8, 21, 19, 16, 15, 11, 12);
+    return r[level];
+  }
   // default: stone / classic ramp
   int r[10] = int[10](0, 1, 3, 5, 6, 8, 9, 10, 11, 12);
   return r[level];
@@ -93,6 +99,8 @@ void organicParams(int mat, out float rotAmp, out float scMin, out float scSpan,
     rotAmp = 0.90; scMin = 0.60; scSpan = 0.65; offAmp = 0.40; breath = 0.03;
   } else if (mat == MAT_GROUND) {
     rotAmp = 1.30; scMin = 0.45; scSpan = 0.80; offAmp = 0.55; breath = 0.0;
+  } else if (mat == MAT_EMBER) {
+    rotAmp = 0.60; scMin = 0.50; scSpan = 0.50; offAmp = 0.30; breath = 0.08;
   } else { // stone
     rotAmp = 0.55; scMin = 0.65; scSpan = 0.60; offAmp = 0.35; breath = 0.0;
   }
@@ -186,6 +194,7 @@ void main() {
   vec3 glyphColor = tinted;
   if (mat == MAT_MAGIC) glyphColor = mix(tinted, vec3(0.75, 0.95, 1.0), 0.45) * 1.3;
   if (mat == MAT_WATER) glyphColor = mix(tinted, vec3(0.35, 0.65, 0.9), 0.35);
+  if (mat == MAT_EMBER) glyphColor = mix(tinted, vec3(1.0, 0.55, 0.18), 0.75) * 1.5;
 
   // Organic, non-grid glyph placement: every glyph instance gets its own
   // rotation, scale and position jitter from stable per-cell hashes. Two

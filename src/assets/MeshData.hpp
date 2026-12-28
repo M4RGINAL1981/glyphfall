@@ -25,7 +25,8 @@ enum class MaterialId : uint32_t {
   Wood   = 5, // planks, bonfire logs
   Flesh  = 6, // enemy / mannequin silhouette
   Ground = 7, // terrain floor
-  Count  = 8
+  Ember  = 8, // fire sparks / cinders (particles)
+  Count  = 9
 };
 
 struct MeshVertex {
