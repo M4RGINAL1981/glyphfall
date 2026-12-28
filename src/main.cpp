@@ -557,7 +557,7 @@ int main(int argc, char** argv) {
                 kNearZ, kFarZ);
             scene.setViewProjection(proj * view);
             scene.setCameraPosition(g_camPos);
-            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.0f, 0.95f, 0.85f), 0.30f);
+            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.30f, 1.22f, 1.05f), 0.30f);
             scene.setTime(elapsed);
 
             // Planar reflection: mirror the view across the water plane

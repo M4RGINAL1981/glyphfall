@@ -38,8 +38,8 @@ public:
   static constexpr uint32_t kPolyBudget = 30000;
 
 private:
-  // True when the procedural fallback name matches a known generator.
-  static bool TryFallback(const std::string& name, Mesh& out);
+  // The procedural fallback generator (TryFallback) lives in the .cpp's
+  // anonymous namespace; members resolve it by unqualified lookup.
 };
 
 } // namespace glyphfall::assets

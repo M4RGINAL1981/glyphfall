@@ -44,11 +44,13 @@ float hash21(vec2 p) {
 vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
   if (id == MAT_STONE) {
     float n = hash21(floor(worldPos.xz * 2.0) + floor(worldPos.y * 2.0));
-    return mix(vec3(0.42, 0.40, 0.38), vec3(0.30, 0.29, 0.28), n);
+    // Readability pass: brighter stone so towers/pillars read as dense glyphs
+    // against the dark ground instead of dissolving into it.
+    return mix(vec3(0.62, 0.59, 0.55), vec3(0.44, 0.42, 0.40), n);
   }
   if (id == MAT_MOSS) {
     float n = hash21(floor(uv * 24.0));
-    return mix(vec3(0.18, 0.42, 0.14), vec3(0.10, 0.30, 0.08), n);
+    return mix(vec3(0.26, 0.52, 0.18), vec3(0.15, 0.38, 0.11), n);
   }
   if (id == MAT_WATER) {
     return vec3(0.05, 0.12, 0.18);
@@ -57,14 +59,14 @@ vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
     return vec3(0.55, 0.25, 0.95); // will be boosted by emissive below
   }
   if (id == MAT_METAL) {
-    return vec3(0.55, 0.56, 0.60);
+    return vec3(0.72, 0.74, 0.80);
   }
   if (id == MAT_WOOD) {
     float n = hash21(floor(uv * 12.0));
-    return mix(vec3(0.35, 0.22, 0.10), vec3(0.26, 0.16, 0.07), n);
+    return mix(vec3(0.48, 0.31, 0.14), vec3(0.36, 0.22, 0.10), n);
   }
   if (id == MAT_FLESH) {
-    return vec3(0.70, 0.55, 0.45);
+    return vec3(0.82, 0.66, 0.54);
   }
   // MAT_GROUND — deliberately dark and muted so the character/objects pop.
   float n = hash21(floor(worldPos.xz * 1.5));

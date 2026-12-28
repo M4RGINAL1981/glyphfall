@@ -126,7 +126,7 @@ vec3 tonemap(vec3 c) {
   // the swapchain is an sRGB 8-bit format, so the driver applies the final
   // linear->sRGB encode when the render pass stores (doing pow() here too
   // would double-gamma the image).
-  c *= 1.65; // gentle lift; anything above ~2 washed the whole scene to white
+  c *= 1.95; // readability lift: mid-tones must reach dense glyph levels
   c = c / (1.0 + c);
   return max(c, vec3(0.0));
 }
