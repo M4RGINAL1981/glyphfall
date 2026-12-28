@@ -100,7 +100,7 @@ bool ScenePass::initialize(VulkanContext& ctx, uint32_t width, uint32_t height) 
     return false;
   }
 
-  GF_LOG_INFO(kTag, "ScenePass initialized: {}x{} HDR + material targets, {} frames in flight",
+  GF_LOG_INFO(kTag, "ScenePass initialized: %dx%d HDR + material targets, %d frames in flight",
            width, height, m_framesInFlight);
   return true;
 }
@@ -162,7 +162,7 @@ void ScenePass::shutdown() {
 
 bool ScenePass::resize(VulkanContext& ctx, uint32_t width, uint32_t height) {
   if (width == m_width && height == m_height) return true;
-  GF_LOG_INFO(kTag, "ScenePass resize: {}x{} -> {}x{}", m_width, m_height, width, height);
+  GF_LOG_INFO(kTag, "ScenePass resize: %dx%d -> %dx%d", m_width, m_height, width, height);
 
   // Wait for anything still using the old targets before tearing them down.
   vkDeviceWaitIdle(ctx.device());
@@ -272,7 +272,7 @@ bool ScenePass::createOffscreenTargets(VulkanContext& ctx) {
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(ctx.device(), &ici, nullptr, &image) != VK_SUCCESS) {
-      GF_LOG_ERROR(kTag, "vkCreateImage failed ({})", static_cast<int>(fmt));
+      GF_LOG_ERROR(kTag, "vkCreateImage failed (%d)", static_cast<int>(fmt));
       return false;
     }
 
@@ -690,7 +690,7 @@ bool ScenePass::createPipeline(VulkanContext& ctx) {
   vkDestroyShaderModule(ctx.device(), vert, nullptr);
   vkDestroyShaderModule(ctx.device(), frag, nullptr);
   if (res != VK_SUCCESS) {
-    GF_LOG_ERROR(kTag, "vkCreateGraphicsPipelines failed for ScenePass ({})", static_cast<int>(res));
+    GF_LOG_ERROR(kTag, "vkCreateGraphicsPipelines failed for ScenePass (%d)", static_cast<int>(res));
     return false;
   }
   return true;
@@ -1265,7 +1265,7 @@ bool ScenePass::createBlitResources(VulkanContext& ctx) {
   for (uint32_t i = 0; i < imageCount; ++i) {
     if (vkAllocateDescriptorSets(ctx.device(), &alloc, &m_blitDescriptorSets[i])
         != VK_SUCCESS) {
-      GF_LOG_ERROR(kTag, "Descriptor set alloc failed for blit image {}", i);
+      GF_LOG_ERROR(kTag, "Descriptor set alloc failed for blit image %d", i);
       return false;
     }
     VkDescriptorImageInfo di{};
@@ -1287,7 +1287,7 @@ bool ScenePass::createBlitResources(VulkanContext& ctx) {
   }
 
   m_blitExtent = ctx.swapchainExtent();
-  GF_LOG_INFO(kTag, "Blit resources created for {} swapchain images", imageCount);
+  GF_LOG_INFO(kTag, "Blit resources created for %d swapchain images", imageCount);
   return true;
 }
 
@@ -1355,7 +1355,7 @@ VkFramebuffer ScenePass::getOrCreateBlitFramebuffer(VulkanContext& ctx,
   fb.layers = 1;
   if (vkCreateFramebuffer(ctx.device(), &fb, nullptr,
                           &m_blitFramebuffers[imageIndex]) != VK_SUCCESS) {
-    GF_LOG_ERROR(kTag, "Blit framebuffer create failed for image {}", imageIndex);
+    GF_LOG_ERROR(kTag, "Blit framebuffer create failed for image %d", imageIndex);
     return VK_NULL_HANDLE;
   }
   return m_blitFramebuffers[imageIndex];
