@@ -11,6 +11,7 @@
 #include "render/AsciiPass.hpp"
 #include "render/ScenePass.hpp"
 #include "render/VulkanContext.hpp"
+#include "assets/MeshLoader.hpp"
 #include "assets/meshes/ProceduralMesh.hpp"
 #include "game/PlayerController.hpp"
 #include "combat/DummyCombatant.hpp"
@@ -202,6 +203,73 @@ int main(int argc, char** argv) {
                       lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
         GF_LOG_INFO("scene", buf);
     }
+    // Imported low-poly props: crate.glb / rock.glb scattered on the ring
+    // between the tower and the pillar ring. Each file is parsed once, then
+    // cloned per instance with a deterministic transform (uniform scale to a
+    // target size, yaw, ground-snapped placement).
+    {
+        auto loadProp = [](const char* file) -> Mesh {
+            MeshLoadResult r = MeshLoader::Load(std::string("assets/models/") + file);
+            if (!r.ok) {
+                GF_LOG_WARN("scene", "prop load failed: %s (%s)", file, r.error.c_str());
+                return {};
+            }
+            GF_LOG_INFO("scene", "prop loaded: %s verts=%zu tris=%zu",
+                        file, r.mesh.Vertices.size(), r.mesh.Indices.size() / 3);
+            return std::move(r.mesh);
+        };
+
+        auto boundsOf = [](const Mesh& m, glm::vec3& lo, glm::vec3& hi) {
+            lo = {1e30f, 1e30f, 1e30f};
+            hi = {-1e30f, -1e30f, -1e30f};
+            for (const auto& v : m.Vertices) {
+                lo = glm::min(lo, v.Position);
+                hi = glm::max(hi, v.Position);
+            }
+        };
+
+        // Uniform-scale to targetSize, yaw-rotate, snap the bottom to y=0,
+        // then translate to `pos`.
+        auto placeProp = [&boundsOf](const Mesh& src, float targetSize, float yaw, glm::vec3 pos) -> Mesh {
+            Mesh out = src;
+            glm::vec3 lo, hi;
+            boundsOf(src, lo, hi);
+            const float extent = glm::max(glm::max(hi.x - lo.x, hi.y - lo.y), hi.z - lo.z);
+            const float s = (extent > 1e-5f) ? (targetSize / extent) : 1.0f;
+            const float c = std::cos(yaw), sn = std::sin(yaw);
+            for (auto& v : out.Vertices) {
+                glm::vec3 p = v.Position * s;
+                v.Position = glm::vec3(c * p.x + sn * p.z, p.y, -sn * p.x + c * p.z) + pos;
+                v.Position.y -= lo.y * s; // bottom sits on the floor plane
+                glm::vec3 n = v.Normal;
+                v.Normal = glm::vec3(c * n.x + sn * n.z, n.y, -sn * n.x + c * n.z);
+            }
+            return out;
+        };
+
+        Mesh crate = loadProp("crate.glb");
+        Mesh rock = loadProp("rock.glb");
+
+        uint32_t seed = 0x9e3779b9u;
+        auto rnd = [&]() {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<float>(seed >> 8) / 16777216.0f;
+        };
+
+        for (int i = 0; i < 6 && !crate.Vertices.empty(); ++i) {
+            const float a = rnd() * 6.2831853f;
+            const float r = 6.5f + rnd() * 3.0f;
+            statics.push_back(placeProp(crate, 0.9f + rnd() * 0.4f, rnd() * 6.2831853f,
+                                        {std::cos(a) * r, 0.0f, std::sin(a) * r}));
+        }
+        for (int i = 0; i < 8 && !rock.Vertices.empty(); ++i) {
+            const float a = rnd() * 6.2831853f;
+            const float r = 12.5f + rnd() * 6.0f;
+            statics.push_back(placeProp(rock, 0.5f + rnd() * 0.6f, rnd() * 6.2831853f,
+                                        {std::cos(a) * r, 0.0f, std::sin(a) * r}));
+        }
+    }
+
     // Planar reflection set: everything except the water plane and the arena
     // floor (mirroring those would just put backfaces under the surface).
     // Mirrored across the water plane y=-0.55, normals flipped; winding stays
