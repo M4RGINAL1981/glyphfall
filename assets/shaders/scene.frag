@@ -151,6 +151,16 @@ void main() {
     color += vec3(0.10, 0.16, 0.22) * fresnel * 0.5;
   }
 
+  // Distance fog: cold night haze swallowing far geometry. Gives the ASCII
+  // pass a depth cue (far glyphs dim toward the fog color) and softens the
+  // horizon where the arena floor meets the moat.
+  {
+    float dist = length(ubo.cameraPos.xyz - inWorldPos);
+    float fog = 1.0 - exp(-dist * 0.030);
+    vec3 fogColor = vec3(0.045, 0.060, 0.105);
+    color = mix(color, fogColor, fog);
+  }
+
   outHDR = vec4(color, 1.0);
 
   // Material info: packed normal (0..1) + material id in alpha.

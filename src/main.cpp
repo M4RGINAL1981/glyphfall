@@ -614,7 +614,18 @@ int main(int argc, char** argv) {
                 kNearZ, kFarZ);
             scene.setViewProjection(proj * view);
             scene.setCameraPosition(g_camPos);
-            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.30f, 1.22f, 1.05f), 0.30f);
+            // Slow light cycle: the "moon" orbits, warmth swings between
+            // ember-warm and cold arcane blue; ambient breathes with it.
+            {
+                const float la = elapsed * 0.05f;
+                const glm::vec3 ldir = glm::normalize(
+                    glm::vec3(std::cos(la) * 0.55f, 0.80f, std::sin(la) * 0.55f));
+                const float warm = 0.5f + 0.5f * std::sin(la);
+                const glm::vec3 lcol = glm::mix(glm::vec3(0.75f, 0.85f, 1.15f),
+                                                glm::vec3(1.30f, 1.22f, 1.05f), warm);
+                const float amb = 0.22f + 0.08f * warm;
+                scene.setLight(ldir, lcol, amb);
+            }
             scene.setTime(elapsed);
 
             // Planar reflection: mirror the view across the water plane
