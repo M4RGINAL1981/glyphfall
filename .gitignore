@@ -1,5 +1,8 @@
 build/
+.out/
 *.obj
 *.log
 *.ppm
-.cache/
+.unsloth-packages/
+__pycache__/
+*.user
