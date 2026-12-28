@@ -1,0 +1,457 @@
+// main.cpp — Glyphfall entry point: window, config, fixed-timestep loop,
+// Vulkan context + ScenePass (HDR offscreen -> presentation blit).
+#include <cstdlib>
+#include "core/config/Config.hpp"
+#include "core/logging/Logger.hpp"
+#include "core/time/TimeStep.hpp"
+
+#include "platform/Input.hpp"
+#include "platform/Window.hpp"
+
+#include "render/AsciiPass.hpp"
+#include "render/ScenePass.hpp"
+#include "render/VulkanContext.hpp"
+#include "assets/meshes/ProceduralMesh.hpp"
+
+#include <SDL3/SDL.h>
+#include <vulkan/vulkan.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <chrono>
+#include <thread>
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace gf = glyphfall;
+
+bool g_showScene = true; // TEMP DEBUG: raw scene without ASCII (toggle F3)
+
+namespace {
+
+// Pumps SDL events into a small ring and feeds Input. Sets `running=false` on quit.
+void PumpEvents(gf::platform::Input& input, bool& running) {
+    SDL_Event e;
+    SDL_Event events[32];
+    std::size_t count = 0;
+    while (count < 32 && SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_QUIT) {
+            running = false;
+        } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3) {
+            g_showScene = !g_showScene; // TEMP DEBUG toggle
+        }
+        events[count++] = e;
+    }
+    input.beginFrame(events, count);
+}
+
+} // namespace
+
+// Factorio-style top-down camera: looks at a ground target from a steep
+// angle; WASD pans the target, wheel zooms, Q/E rotates yaw. ASCII cell size
+// follows the zoom distance -> glyph LOD when zooming out/in.
+glm::vec3 g_camTarget{0.f, 0.f, 6.f};
+glm::vec3 g_playerPos{0.f, 0.f, 6.f}; // third-person avatar ground position
+float     g_camYaw     = 0.f;
+float     g_camDist    = 26.f;   // current (smoothed)
+float     g_camDistGoal = 26.f;  // wheel target
+constexpr float kCamPitch = -1.02f;  // ~58 deg down: readable top-down
+constexpr float kCamSens  = 0.0035f; // rad per pixel (right-drag yaw)
+constexpr float kCamSpeed = 14.f;    // m/s pan
+constexpr float kDistMin  = 9.f;
+constexpr float kDistMax  = 70.f;
+constexpr float kFovDeg   = 55.f;
+constexpr float kNearZ    = 0.1f;
+constexpr float kFarZ     = 250.f;
+
+int main(int argc, char** argv) {
+    using namespace gf::core;
+    using namespace gf::platform;
+    using namespace gf::render;
+    using namespace gf::assets;
+
+    GF_LOG_INFO("boot", "Glyphfall starting");
+
+    // ---- Config ----------------------------------------------------------
+    std::filesystem::path configPath = "assets/config/game.cfg";
+    if (argc > 1) configPath = argv[1];
+    if (!std::filesystem::exists(configPath)) {
+        Config def;
+        if (def.Save(configPath)) {
+            GF_LOG_INFO("config", "Wrote default config to %s", configPath.string().c_str());
+        } else {
+            GF_LOG_WARN("config", "Could not save default config, using defaults in memory");
+        }
+    }
+    Config cfg = Config::Load(configPath);
+
+    // ---- Window ----------------------------------------------------------
+    Window window;
+    // Fully qualified: `WindowConfig` exists in both core::config and platform.
+    gf::platform::WindowConfig wcfg;
+    wcfg.title      = cfg.window.title;
+    wcfg.width      = cfg.window.width;
+    wcfg.height     = cfg.window.height;
+    wcfg.fullscreen = cfg.window.fullscreen;
+    if (!window.create(wcfg)) {
+        GF_LOG_ERROR("window", "Failed to create window");
+        return 1;
+    }
+    window.setVSync(cfg.window.vsync ? 1 : 0);
+
+    // ---- Input -----------------------------------------------------------
+    Input input;
+    input.rebuildDefaults();
+
+    // ---- Vulkan (two-phase: instance first, surface from the window) ------
+    gf::render::VulkanContext ctx;
+    gf::render::VulkanContextConfig vcfg;
+    vcfg.appName = cfg.window.title.c_str();
+    vcfg.enableValidation = true; // layers may be absent on release machines
+    if (!ctx.initializeInstance(vcfg)) {
+        GF_LOG_ERROR("vulkan", "Failed to create Vulkan instance");
+        window.destroy();
+        return 1;
+    }
+    if (!window.createVulkanSurface(ctx.instance())) {
+        GF_LOG_ERROR("vulkan", "Failed to create window surface");
+        ctx.shutdown();
+        window.destroy();
+        return 1;
+    }
+    VkExtent2D extent = window.framebufferExtent();
+    if (extent.width == 0 || extent.height == 0) {
+        extent = {static_cast<uint32_t>(window.width()),
+                  static_cast<uint32_t>(window.height())};
+    }
+    if (!ctx.initialize(vcfg, window.vulkanSurface(), extent.width, extent.height)) {
+        GF_LOG_ERROR("vulkan", "Failed to initialize Vulkan device/swapchain");
+        window.destroyVulkanSurface();
+        ctx.shutdown();
+        window.destroy();
+        return 1;
+    }
+    GF_LOG_INFO("vulkan", "Swapchain %ux%u format=%s present=%d frames=%u",
+                extent.width, extent.height, ctx.formatName(ctx.surfaceFormat().format),
+                static_cast<int>(ctx.presentMode()), ctx.frameCount());
+
+    // ---- Scene ------------------------------------------------------------
+    gf::render::ScenePass scene;
+    if (!scene.initialize(ctx, extent.width, extent.height)) {
+        GF_LOG_ERROR("scene", "Failed to initialize ScenePass");
+        ctx.shutdown();
+        window.destroyVulkanSurface();
+        window.destroy();
+        return 1;
+    }
+
+    // Static world: arena floor, tower, ruined pillars ring, water, bonfire, moss.
+    std::vector<Mesh> statics;
+    statics.push_back(MakeArenaFloor(24.0f, 32));
+    statics.push_back(MakeTower(3.0f, 12.0f));
+    for (int i = 0; i < 8; ++i) {
+        const float a = (static_cast<float>(i) / 8.0f) * 6.2831853f;
+        Mesh pillar = MakeRuinPillar(0.6f, 2.2f + (i % 3) * 0.7f);
+        // Translate into a ring around the tower (world-space bake).
+        for (auto& v : pillar.Vertices) {
+            v.Position.x += std::cos(a) * 10.0f;
+            v.Position.z += std::sin(a) * 10.0f;
+        }
+        statics.push_back(std::move(pillar));
+    }
+    Mesh water = MakeWaterPlane(70.0f, 8);
+    // Sink water below the arena floor (y=0) so it reads as a moat, not a lid.
+    for (auto& v : water.Vertices) v.Position.y -= 0.55f;
+    statics.push_back(std::move(water));
+    statics.push_back(MakeBonfire());
+    statics.push_back(MakeMossPatch(3.0f, 14));
+    // Debug: per-mesh bounds so a runaway generator is obvious in the log.
+    for (size_t i = 0; i < statics.size(); ++i) {
+        glm::vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+        for (const auto& v : statics[i].Vertices) {
+            lo = glm::min(lo, v.Position);
+            hi = glm::max(hi, v.Position);
+        }
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "static[%zu] verts=%zu tris=%zu bounds=(%.1f,%.1f,%.1f)..(%.1f,%.1f,%.1f)",
+                      i, statics[i].Vertices.size(), statics[i].Indices.size() / 3,
+                      lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+        GF_LOG_INFO("scene", buf);
+    }
+    scene.setStaticMeshes(std::move(statics));
+
+    // Dynamic: training dummy near the tower + the player avatar. The avatar
+    // mesh is re-positioned every frame — the game is third-person: a visible
+    // low-poly character stands on the ground and the camera follows it.
+    Mesh dummyTemplate = MakeMannequin(1.8f);
+    for (auto& v : dummyTemplate.Vertices) {
+        v.Position.x += 4.0f;
+        v.Position.z += -2.0f;
+    }
+    Mesh playerTemplate = MakeMannequin(1.8f);
+
+    // ---- ASCII presentation pass (replaces the provisional HDR blit) ------
+    gf::render::AsciiPass ascii;
+    if (!ascii.initialize(ctx, extent.width, extent.height)) {
+        GF_LOG_ERROR("ascii", "Failed to initialize AsciiPass");
+        scene.shutdown();
+        ctx.shutdown();
+        window.destroyVulkanSurface();
+        window.destroy();
+        return 1;
+    }
+    ascii.setTargets(scene.hdrColorView(), scene.matInfoView());
+    ascii.setCellSize(6.5f, 13.0f);
+
+    // ---- Game loop (fixed 60 Hz simulation, variable render) ------------
+    TimeStep step(60, 5);
+    using clock = std::chrono::steady_clock;
+    auto prev = clock::now();
+    bool running = true;
+    int frames = 0;
+    double fpsAccum = 0.0;
+    float elapsed = 0.0f;
+    uint32_t currentImage = 0;
+    bool imageAcquired = false;
+    int loopIter = 0;
+    int acquireOutdated = 0;
+
+    GF_LOG_INFO("boot", "Entering main loop");
+    while (running) {
+        if (loopIter < 5)
+            GF_LOG_INFO("trace", "iter %d start", loopIter);
+        const auto now = clock::now();
+        const double dt = std::chrono::duration<double>(now - prev).count();
+        prev = now;
+        elapsed += static_cast<float>(dt);
+
+        PumpEvents(input, running);
+        if (!running) break;
+
+        // --- Resize handling ----------------------------------------------
+        const VkExtent2D newExtent = window.framebufferExtent();
+        if (newExtent.width > 0 && newExtent.height > 0 &&
+            (newExtent.width != ctx.swapchainExtent().width ||
+             newExtent.height != ctx.swapchainExtent().height)) {
+            if (ctx.recreateSwapchain(newExtent.width, newExtent.height) &&
+                scene.resize(ctx, newExtent.width, newExtent.height) &&
+                ascii.resize(ctx, newExtent.width, newExtent.height)) {
+                ascii.setTargets(scene.hdrColorView(), scene.matInfoView());
+                imageAcquired = false; // old image index is invalid
+            } else {
+                GF_LOG_ERROR("vulkan", "Swapchain recreate failed");
+                running = false;
+                break;
+            }
+        }
+
+        // --- Factorio-style camera ---------------------------------------
+        // Right-mouse drag rotates the yaw.
+        if (input.sample().mouseLatched) {
+            g_camYaw += input.sample().mouseDX * kCamSens;
+        }
+        // Smooth zoom toward the wheel goal (exponential ease).
+        g_camDistGoal = std::clamp(g_camDistGoal * std::exp(-input.sample().wheel * 0.12f),
+                                   kDistMin, kDistMax);
+        g_camDist += (g_camDistGoal - g_camDist) * std::min(1.0f, 8.0f * static_cast<float>(dt));
+
+        // Third-person movement: WASD drives the avatar on the ground plane
+        // (yaw-relative); the camera target springs after the avatar.
+        const glm::vec3 flatFwd{std::sin(g_camYaw), 0.f, -std::cos(g_camYaw)};
+        const glm::vec3 flatRight{std::cos(g_camYaw), 0.f, std::sin(g_camYaw)};
+        const float moveSpeed = 6.0f * (input.held(Action::Sprint) ? 1.8f : 1.0f);
+        const glm::vec2 mv = input.movement();
+        g_playerPos += (flatRight * mv.x + flatFwd * mv.y) * moveSpeed * static_cast<float>(dt);
+        g_playerPos.x = std::clamp(g_playerPos.x, -22.f, 22.f);
+        g_playerPos.z = std::clamp(g_playerPos.z, -22.f, 22.f);
+        const glm::vec3 springGoal{g_playerPos.x, 0.f, g_playerPos.z};
+        g_camTarget += (springGoal - g_camTarget) * std::min(1.0f, 6.0f * static_cast<float>(dt));
+
+        const glm::vec3 front{
+            std::sin(g_camYaw) * std::cos(kCamPitch),
+            std::sin(kCamPitch),
+            -std::cos(g_camYaw) * std::cos(kCamPitch)};
+        const glm::vec3 g_camPos = g_camTarget - front * g_camDist;
+
+        // --- Fixed simulation (physics/combat land in phase 3) ------------
+        const int steps = step.Update(dt);
+        for (int i = 0; i < steps; ++i) {
+            // Phase 3: world/combat/physics fixed update here.
+        }
+        (void)step.Alpha();
+
+        // --- Render ----------------------------------------------------------
+        // Keep the avatar under the camera target: translate the template and
+        // re-upload dynamic meshes (player + dummy, ~200 tris total).
+        {
+            Mesh playerMesh = playerTemplate;
+            for (auto& v : playerMesh.Vertices) v.Position += g_playerPos;
+            Mesh dummyMesh = dummyTemplate;
+            scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh)});
+            scene.uploadDynamic();
+        }
+        if (loopIter < 5)
+            GF_LOG_INFO("camera", "player=(%.1f, %.1f) target=(%.1f, %.1f) dist=%.1f",
+                        g_playerPos.x, g_playerPos.z, g_camTarget.x, g_camTarget.z, g_camDist);
+
+        const uint32_t imgCount = ctx.imageCount();
+        const uint32_t waitIdx = imageAcquired ? currentImage : 0u;
+        if (imgCount > 0) {
+            // Wait for the previous submit that used this swapchain image.
+            const VkFence waitFence = ctx.acquireFence(waitIdx);
+            if (vkWaitForFences(ctx.device(), 1, &waitFence, VK_TRUE, 2'000'000'000ull)
+                != VK_SUCCESS)
+                GF_LOG_ERROR("vulkan", "vkWaitForFences timed out on image %u", waitIdx);
+            ctx.resetAcquireFence(waitIdx);
+
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: fence waited", loopIter);
+
+            uint32_t acquired = waitIdx;
+            const VkResult acq = vkAcquireNextImageKHR(
+                ctx.device(), ctx.swapchain(), 2'000'000'000ull,
+                ctx.imageAvailableSemaphore(waitIdx), VK_NULL_HANDLE, &acquired);
+            if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+                imageAcquired = false;
+                ++acquireOutdated;
+                if (acquireOutdated % 120 == 1)
+                    GF_LOG_WARN("vulkan", "vkAcquireNextImageKHR OUT_OF_DATE x%d — forcing swapchain recreate", acquireOutdated);
+                continue; // next frame recreates
+            }
+            if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+                GF_LOG_ERROR("vulkan", "vkAcquireNextImageKHR failed: %d", static_cast<int>(acq));
+                break;
+            }
+            currentImage = acquired;
+            imageAcquired = true;
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: acquired image %u", loopIter, acquired);
+
+            VkCommandBuffer cb = ctx.commandBuffers()[currentImage];
+            vkResetCommandBuffer(cb, 0);
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: cb reset", loopIter);
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "vkBeginCommandBuffer failed");
+                break;
+            }
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: cb begun", loopIter);
+
+            const glm::mat4 view = glm::lookAt(g_camPos, g_camPos + front,
+                                               glm::vec3(0.f, 1.f, 0.f));
+            const glm::mat4 proj = glm::perspective(glm::radians(kFovDeg),
+                static_cast<float>(newExtent.width) / static_cast<float>(newExtent.height),
+                kNearZ, kFarZ);
+            scene.setViewProjection(proj * view);
+            scene.setCameraPosition(g_camPos);
+            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.0f, 0.95f, 0.85f), 0.18f);
+            scene.setTime(elapsed);
+
+            scene.recordScene(cb, currentImage);
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded scene", loopIter);
+
+            // ASCII pass: cell size follows zoom -> glyph LOD. Cells also
+            // scale with swapchain resolution so glyphs stay physically
+            // legible on high-DPI / 4K displays (was ~15px on a 4K panel).
+            const float resScale = std::max(1.0f, ctx.swapchainExtent().height / 1080.0f);
+            const float cellH = std::clamp((4.0f + g_camDist * 0.42f) * resScale, 8.0f, 64.0f);
+            ascii.setCellSize(cellH * 0.5f, cellH);
+            ascii.setZoomLod(g_camDist / 26.0f);
+            ascii.setTime(elapsed);
+            ascii.setDebugMode(g_showScene); // TEMP DEBUG: pad1 -> raw scene
+            ascii.record(cb, currentImage);
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded ascii", loopIter);
+
+            if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "vkEndCommandBuffer failed");
+                break;
+            }
+
+            VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.waitSemaphoreCount = 1;
+            const VkSemaphore imgAvail = ctx.imageAvailableSemaphore(currentImage);
+            si.pWaitSemaphores = &imgAvail;
+            si.pWaitDstStageMask = &waitStage;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cb;
+            si.signalSemaphoreCount = 1;
+            const VkSemaphore renderDone = ctx.renderFinishedSemaphore(currentImage);
+            si.pSignalSemaphores = &renderDone;
+            {
+                const VkResult subR = vkQueueSubmit(ctx.graphicsQueue(), 1, &si,
+                                                    ctx.acquireFence(currentImage));
+                if (subR != VK_SUCCESS) {
+                    GF_LOG_ERROR("vulkan", "vkQueueSubmit failed: %d", (int)subR);
+                    break;
+                }
+            }
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: submitted", loopIter);
+
+            // TEMP DEBUG: one-shot HDR dump (GF_DUMP_HDR=path) to inspect the
+            // offscreen target contents directly.
+            if (loopIter == 90) {
+                if (const char* hdrDumpPath = std::getenv("GF_DUMP_HDR")) {
+                    vkDeviceWaitIdle(ctx.device());
+                    scene.dumpHDR(hdrDumpPath);
+                }
+            }
+
+            const VkSwapchainKHR sc = ctx.swapchain();
+            VkPresentInfoKHR present{};
+            present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+            present.waitSemaphoreCount = 1;
+            const VkSemaphore presentDone = ctx.renderFinishedSemaphore(currentImage);
+            present.pWaitSemaphores = &presentDone;
+            present.swapchainCount = 1;
+            present.pSwapchains = &sc;
+            present.pImageIndices = &currentImage;
+            const VkResult pr = vkQueuePresentKHR(ctx.graphicsQueue(), &present);
+            if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: present returned %d", loopIter, (int)pr);
+            if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
+                imageAcquired = false; // recreate next frame
+            } else if (pr != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "vkQueuePresentKHR failed: %d", static_cast<int>(pr));
+                break;
+            }
+        }
+
+        // --- Frame pacing: MAILBOX present never blocks, so cap at ~60 FPS.
+        // Hybrid spin+sleep: spin for the last 2ms (precision), sleep before that.
+        {
+            constexpr double kTargetDt = 1.0 / 60.0;
+            const double spent = std::chrono::duration<double>(clock::now() - now).count();
+            const double remain = kTargetDt - spent;
+            if (remain > 0.002) {
+                std::this_thread::sleep_for(std::chrono::duration<double>(remain - 0.002));
+            }
+            const auto wake = now + std::chrono::duration<double>(kTargetDt);
+            while (std::chrono::duration<double>(clock::now() - wake).count() < 0.0) {
+                std::this_thread::yield();
+            }
+        }
+
+        ++frames;
+        ++loopIter;
+        if (loopIter % 300 == 0)
+            GF_LOG_INFO("perf", "loop alive: iter=%d frames=%d acquireOutdated=%d", loopIter, frames, acquireOutdated);
+        fpsAccum += dt;
+        if (fpsAccum >= 1.0) {
+            GF_LOG_INFO("perf", "fps=%.1f", frames / fpsAccum);
+            frames = 0;
+            fpsAccum = 0.0;
+        }
+    }
+
+    GF_LOG_INFO("boot", "Shutting down");
+    ascii.shutdown();
+    scene.shutdown();
+    ctx.shutdown();
+    window.destroyVulkanSurface();
+    window.destroy();
+    return 0;
+}

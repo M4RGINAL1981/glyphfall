@@ -1,0 +1,121 @@
+// scene.frag — writes the HDR offscreen targets consumed by the ASCII pass:
+//   attachment 0: HDR color (RGBA16F), tonemapped later by the ASCII pass
+//   attachment 1: material info (RGBA8): rgb = packed normal, a = material id
+// Material-aware shading: per-material base color / emissive / roughness, water
+// gets animated waves, magic glows.
+#version 450
+
+layout(location = 0) in vec3 inWorldPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(location = 3) flat in float inMat;
+
+layout(location = 0) out vec4 outHDR;
+layout(location = 1) out vec4 outMatInfo;
+
+layout(set = 0, binding = 0) uniform SceneUBO {
+  mat4 viewProj;
+  vec4 cameraPos;
+  vec4 lightDir;
+  vec4 lightColor;
+  float time;
+  float pad0, pad1, pad2;
+} ubo;
+
+const float MAT_STONE  = 0.0;
+const float MAT_MOSS   = 1.0;
+const float MAT_WATER  = 2.0;
+const float MAT_MAGIC  = 3.0;
+const float MAT_METAL  = 4.0;
+const float MAT_WOOD   = 5.0;
+const float MAT_FLESH  = 6.0;
+const float MAT_GROUND = 7.0;
+
+// Cheap hash-based surface breakup so flat facets still read as stone/moss.
+float hash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+vec3 materialBase(float id, vec3 worldPos, vec2 uv) {
+  if (id == MAT_STONE) {
+    float n = hash21(floor(worldPos.xz * 2.0) + floor(worldPos.y * 2.0));
+    return mix(vec3(0.42, 0.40, 0.38), vec3(0.30, 0.29, 0.28), n);
+  }
+  if (id == MAT_MOSS) {
+    float n = hash21(floor(uv * 24.0));
+    return mix(vec3(0.18, 0.42, 0.14), vec3(0.10, 0.30, 0.08), n);
+  }
+  if (id == MAT_WATER) {
+    return vec3(0.05, 0.12, 0.18);
+  }
+  if (id == MAT_MAGIC) {
+    return vec3(0.55, 0.25, 0.95); // will be boosted by emissive below
+  }
+  if (id == MAT_METAL) {
+    return vec3(0.55, 0.56, 0.60);
+  }
+  if (id == MAT_WOOD) {
+    float n = hash21(floor(uv * 12.0));
+    return mix(vec3(0.35, 0.22, 0.10), vec3(0.26, 0.16, 0.07), n);
+  }
+  if (id == MAT_FLESH) {
+    return vec3(0.70, 0.55, 0.45);
+  }
+  // MAT_GROUND
+  float n = hash21(floor(worldPos.xz * 1.5));
+  return mix(vec3(0.22, 0.26, 0.16), vec3(0.16, 0.19, 0.11), n);
+}
+
+float materialEmissive(float id) {
+  if (id == MAT_MAGIC) return 2.5;
+  if (id == MAT_WATER) return 0.05;
+  return 0.0;
+}
+
+float materialSpecular(float id) {
+  if (id == MAT_WATER) return 0.9;
+  if (id == MAT_METAL) return 0.7;
+  if (id == MAT_STONE) return 0.15;
+  return 0.05;
+}
+
+void main() {
+  float id = inMat;
+  vec3 N = normalize(inNormal);
+
+  // Water: gentle animated ripple normal so reflections/spec sparkle.
+  if (id == MAT_WATER) {
+    float w1 = sin(inWorldPos.x * 0.9 + ubo.time * 1.7);
+    float w2 = sin(inWorldPos.z * 1.1 - ubo.time * 1.3);
+    N = normalize(N + vec3(w1 * 0.06, 0.0, w2 * 0.06));
+  }
+
+  vec3 L = normalize(ubo.lightDir.xyz);
+  vec3 V = normalize(ubo.cameraPos.xyz - inWorldPos);
+  vec3 H = normalize(L + V);
+
+  vec3 albedo = materialBase(id, inWorldPos, inUV);
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, H), 0.0), mix(16.0, 96.0, materialSpecular(id)));
+
+  vec3 color = albedo * (ubo.lightColor.w + diff * ubo.lightColor.rgb)
+             + spec * materialSpecular(id) * ubo.lightColor.rgb;
+
+  // Magic emissive pulses over time; water gets a faint sky sheen.
+  float emis = materialEmissive(id);
+  if (emis > 0.0) {
+    float pulse = 0.75 + 0.25 * sin(ubo.time * 3.0 + inWorldPos.y * 2.0);
+    color += albedo * emis * pulse;
+  }
+  if (id == MAT_WATER) {
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    color += vec3(0.10, 0.16, 0.22) * fresnel;
+  }
+
+  outHDR = vec4(color, 1.0);
+
+  // Material info: packed normal (0..1) + material id in alpha.
+  outMatInfo = vec4(N * 0.5 + 0.5, id / 255.0);
+}
