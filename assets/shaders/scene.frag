@@ -131,10 +131,12 @@ void main() {
     vec2 ruv = (rc.xy / max(abs(rc.w), 0.001)) * 0.5 + 0.5;
     ruv += N.xz * 0.05;
     vec3 refl = texture(reflTex, clamp(ruv, vec2(0.001), vec2(0.999))).rgb;
+    // Slight over-brightening so mirrored silhouettes read through the tint.
+    refl = refl * 1.35 + vec3(0.02, 0.04, 0.06);
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.0);
     // Cool, slightly darkened reflection tinted by the water albedo.
-    vec3 reflCol = refl * vec3(0.55, 0.65, 0.75);
-    color = mix(color, reflCol, 0.30 + 0.50 * fresnel);
+    vec3 reflCol = refl * vec3(0.70, 0.80, 0.90);
+    color = mix(color, reflCol, 0.45 + 0.45 * fresnel);
     color += vec3(0.10, 0.16, 0.22) * fresnel * 0.5;
   }
 

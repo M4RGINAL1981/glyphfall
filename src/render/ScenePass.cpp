@@ -1286,8 +1286,10 @@ bool ScenePass::uploadReflectionGeometry(VulkanContext& ctx) {
 void ScenePass::recordReflection(VkCommandBuffer cb, uint32_t frameIndex) {
   if (m_reflDraws.empty() || m_reflFramebuffer == VK_NULL_HANDLE) return;
 
-  // Mirror UBO: same lighting/time, mirrored projection baked by the caller.
+  // Mirror UBO: same lighting/time, but the projection is the MIRRORED one
+  // (scene.vert multiplies by viewProj, so swap it in for this pass).
   SceneUBO mirror = m_ubo;
+  mirror.viewProj = m_ubo.mirrorViewProj;
   std::memcpy(m_reflUboMapped[frameIndex], &mirror, sizeof(SceneUBO));
 
   VkBufferMemoryBarrier2 uboBarrier{};
@@ -1425,9 +1427,10 @@ void ScenePass::recordScene(VkCommandBuffer cb, uint32_t frameIndex) {
   VkClearValue clears[3] = {};
   {
     VkClearColorValue sky{};
-    sky.float32[0] = 1.0f; // DEBUG: unmistakable red clear
-    sky.float32[1] = 0.0f;
-    sky.float32[2] = 0.0f;
+    // Dark night-sky clear (the ASCII pass paints its own backdrop behind it).
+    sky.float32[0] = 0.02f;
+    sky.float32[1] = 0.03f;
+    sky.float32[2] = 0.05f;
     sky.float32[3] = 1.0f;
     clears[0].color = sky;
 

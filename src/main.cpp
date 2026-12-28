@@ -74,6 +74,18 @@ bool     g_lockOn      = false; // lock-on to the dummy (Q toggles)
 float    g_fps         = 0.f;   // smoothed FPS for the HUD
 float     g_camDist    = 26.f;   // current (smoothed)
 float     g_camDistGoal = 26.f;  // wheel target
+
+// Debug hooks (headless HDR dumps): GF_CAM_FREE=1 disables the player spring,
+// GF_CAM_TARGET="x y z" and GF_CAM_DIST set the starting framing.
+bool      g_camFree   = std::getenv("GF_CAM_FREE") != nullptr;
+static void applyCameraDebugOverrides() {
+  if (const char* cd = std::getenv("GF_CAM_DIST")) {
+    g_camDist = g_camDistGoal = static_cast<float>(std::atof(cd));
+  }
+  if (const char* ct = std::getenv("GF_CAM_TARGET")) {
+    std::sscanf(ct, "%f %f %f", &g_camTarget.x, &g_camTarget.y, &g_camTarget.z);
+  }
+}
 constexpr float kCamPitch = -1.02f;  // ~58 deg down: readable top-down
 constexpr float kCamSens  = 0.0035f; // rad per pixel (right-drag yaw)
 constexpr float kCamSpeed = 14.f;    // m/s pan
@@ -84,6 +96,7 @@ constexpr float kNearZ    = 0.1f;
 constexpr float kFarZ     = 250.f;
 
 int main(int argc, char** argv) {
+    applyCameraDebugOverrides();
     using namespace gf::core;
     using namespace gf::platform;
     using namespace gf::render;
@@ -402,9 +415,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Camera target springs after the avatar.
-        const glm::vec3 springGoal{g_player.position().x, 0.f, g_player.position().z};
-        g_camTarget += (springGoal - g_camTarget) * std::min(1.0f, 6.0f * static_cast<float>(dt));
+        // Camera target springs after the avatar (skipped in debug free-cam).
+        if (!g_camFree) {
+          const glm::vec3 springGoal{g_player.position().x, 0.f, g_player.position().z};
+          g_camTarget += (springGoal - g_camTarget) * std::min(1.0f, 6.0f * static_cast<float>(dt));
+        }
 
         const glm::vec3 front{
             std::sin(g_camYaw) * std::cos(kCamPitch),
