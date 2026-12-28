@@ -33,6 +33,7 @@ struct SceneUBO {
   glm::vec4 lightColor{1.0f, 0.95f, 0.85f, 0.15f}; // rgb intensity, w ambient
   float time{0.0f};
   float pad0 = 0.0f, pad1 = 0.0f, pad2 = 0.0f;
+  glm::mat4 mirrorViewProj{1.0f}; // planar-reflection camera matrix
 };
 
 class ScenePass {
@@ -68,6 +69,16 @@ public:
   void setDynamicMeshes(std::vector<assets::Mesh> meshes);
   void uploadDynamic();
 
+  // Planar reflection for water: caller bakes meshes mirrored across the
+  // water plane (y -> 2*yWater - y, normals flipped, winding reversed)
+  // and hands them here once. The pass renders them from the mirrored
+  // camera into half-res targets sampled by the water shader.
+  void setReflectionMeshes(std::vector<assets::Mesh> meshes);
+  void setMirrorViewProjection(const glm::mat4& m) { m_ubo.mirrorViewProj = m; }
+  // Records the mirrored-geometry pass into the half-res reflection targets.
+  // Call BEFORE recordScene() for the same frame.
+  void recordReflection(VkCommandBuffer cb, uint32_t frameIndex);
+
   // --- Recording -----------------------------------------------------------
   // Records the offscreen HDR + material pass for the given frame-in-flight.
   void recordScene(VkCommandBuffer cb, uint32_t frameIndex);
@@ -102,6 +113,12 @@ private:
 
   bool createOffscreenTargets(VulkanContext& ctx);
   void destroyOffscreenTargets(VulkanContext& ctx);
+  bool createReflectionTargets(VulkanContext& ctx);
+  bool createReflectionFramebuffer(VulkanContext& ctx);
+  void destroyReflectionTargets();
+  void destroyReflectionGeometry();
+  bool uploadReflectionGeometry(VulkanContext& ctx);
+  bool updateReflectionDescriptors();
   bool createRenderPass(VulkanContext& ctx);
   bool createPipeline(VulkanContext& ctx);
   bool createDescriptorLayout(VulkanContext& ctx);
@@ -136,6 +153,28 @@ private:
   OffscreenImage m_hdrColor;   // RGBA16F
   OffscreenImage m_matInfo;    // RGBA8_UNORM
   OffscreenImage m_depth;      // D32_SFLOAT
+
+  // Half-res planar reflection targets (water).
+  OffscreenImage m_reflColor;  // RGBA16F
+  OffscreenImage m_reflMatInfo;// RGBA8_UNORM
+  OffscreenImage m_reflDepth;  // D32_SFLOAT
+  VkFramebuffer m_reflFramebuffer = VK_NULL_HANDLE;
+  VkSampler m_reflSampler = VK_NULL_HANDLE;
+  uint32_t m_reflWidth = 0;
+  uint32_t m_reflHeight = 0;
+  std::vector<VkBuffer> m_reflUboBuffers;
+  std::vector<VkDeviceMemory> m_reflUboMemories;
+  std::vector<void*> m_reflUboMapped;
+  std::vector<VkDescriptorSet> m_reflDescriptorSets;
+
+  // Baked mirrored geometry + device-local buffers (uploaded once).
+  std::vector<uint8_t> m_reflVerts;
+  std::vector<uint32_t> m_reflIndices;
+  std::vector<DrawCall> m_reflDraws;
+  VkBuffer m_reflVertexBuffer = VK_NULL_HANDLE;
+  VkBuffer m_reflIndexBuffer = VK_NULL_HANDLE;
+  VkDeviceMemory m_reflVertexMemory = VK_NULL_HANDLE;
+  VkDeviceMemory m_reflIndexMemory = VK_NULL_HANDLE;
   VkRenderPass m_renderPass = VK_NULL_HANDLE;
   VkFramebuffer m_framebuffer = VK_NULL_HANDLE;
 

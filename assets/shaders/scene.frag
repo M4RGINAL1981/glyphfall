@@ -20,7 +20,10 @@ layout(set = 0, binding = 0) uniform SceneUBO {
   vec4 lightColor;
   float time;
   float pad0, pad1, pad2;
+  mat4 mirrorViewProj;  // mirrored camera matrix for planar water reflections
 } ubo;
+
+layout(set = 0, binding = 1) uniform sampler2D reflTex;
 
 const float MAT_STONE  = 0.0;
 const float MAT_MOSS   = 1.0;
@@ -119,8 +122,18 @@ void main() {
     color += albedo * emis * pulse;
   }
   if (id == MAT_WATER) {
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    color += vec3(0.10, 0.16, 0.22) * fresnel;
+    // Planar reflection: project the water fragment with the mirrored camera
+    // and sample the half-res reflection pass. Ripple normal perturbs UVs so
+    // the reflection shimmers with the waves.
+    vec4 rc = ubo.mirrorViewProj * vec4(inWorldPos, 1.0);
+    vec2 ruv = (rc.xy / max(abs(rc.w), 0.001)) * 0.5 + 0.5;
+    ruv += N.xz * 0.05;
+    vec3 refl = texture(reflTex, clamp(ruv, vec2(0.001), vec2(0.999))).rgb;
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+    // Cool, slightly darkened reflection tinted by the water albedo.
+    vec3 reflCol = refl * vec3(0.55, 0.65, 0.75);
+    color = mix(color, reflCol, 0.30 + 0.50 * fresnel);
+    color += vec3(0.10, 0.16, 0.22) * fresnel * 0.5;
   }
 
   outHDR = vec4(color, 1.0);

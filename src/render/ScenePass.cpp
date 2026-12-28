@@ -65,6 +65,7 @@ bool ScenePass::initialize(VulkanContext& ctx, uint32_t width, uint32_t height) 
   if (!createOffscreenTargets(ctx)) return false;
   GF_LOG_INFO(kTag, "init: creating render pass");
   if (!createRenderPass(ctx)) { destroyOffscreenTargets(ctx); return false; }
+  if (!createReflectionFramebuffer(ctx)) { destroyOffscreenTargets(ctx); return false; }
   GF_LOG_INFO(kTag, "init: creating descriptor layout");
   if (!createDescriptorLayout(ctx)) { destroyOffscreenTargets(ctx); return false; }
   GF_LOG_INFO(kTag, "init: creating uniform buffers");
@@ -110,6 +111,7 @@ void ScenePass::shutdown() {
   VkDevice device = m_device;
 
   destroyGeometryBuffers();
+  destroyReflectionGeometry();
 
   if (m_stagingBuffer != VK_NULL_HANDLE) {
     vkDestroyBuffer(device, m_stagingBuffer, nullptr);
@@ -176,6 +178,8 @@ bool ScenePass::resize(VulkanContext& ctx, uint32_t width, uint32_t height) {
   m_width = width;
   m_height = height;
   if (!createOffscreenTargets(ctx)) return false;
+  if (!createReflectionFramebuffer(ctx)) return false;
+  if (!updateReflectionDescriptors()) return false;
 
   // Recreate the framebuffer against the new render pass targets.
   std::array<VkImageView, 3> attachments = {
@@ -345,6 +349,12 @@ bool ScenePass::createOffscreenTargets(VulkanContext& ctx) {
     return false;
   }
 
+  // Half-res planar reflection targets for the water shader.
+  if (!createReflectionTargets(ctx)) {
+    destroyOffscreenTargets(ctx);
+    return false;
+  }
+
   // Framebuffer over the fresh targets.
   std::array<VkImageView, 3> attachments = {
       m_hdrColor.view, m_matInfo.view, m_depth.view};
@@ -382,6 +392,7 @@ void ScenePass::destroyOffscreenTargets(VulkanContext& ctx) {
   destroy(m_hdrColor);
   destroy(m_matInfo);
   destroy(m_depth);
+  destroyReflectionTargets();
 }
 
 // ---------------------------------------------------------------------------
@@ -472,10 +483,17 @@ bool ScenePass::createDescriptorLayout(VulkanContext& ctx) {
   binding.descriptorCount = 1;
   binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
+  VkDescriptorSetLayoutBinding samplerBinding{};
+  samplerBinding.binding = 1;
+  samplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  samplerBinding.descriptorCount = 1;
+  samplerBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+  VkDescriptorSetLayoutBinding bindings[2] = {binding, samplerBinding};
   VkDescriptorSetLayoutCreateInfo li{};
   li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-  li.bindingCount = 1;
-  li.pBindings = &binding;
+  li.bindingCount = 2;
+  li.pBindings = bindings;
   if (vkCreateDescriptorSetLayout(ctx.device(), &li, nullptr, &m_descriptorLayout) != VK_SUCCESS) {
     GF_LOG_ERROR(kTag, "vkCreateDescriptorSetLayout failed");
     return false;
@@ -498,6 +516,27 @@ bool ScenePass::createUniformBuffers(VulkanContext& ctx) {
 
   VkMemoryRequirements req{};
   VkDescriptorSetLayout setLayout = m_descriptorLayout;
+
+  // Sampler for the water shader's planar-reflection lookups.
+  {
+    VkSamplerCreateInfo sc{};
+    sc.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sc.magFilter = VK_FILTER_LINEAR;
+    sc.minFilter = VK_FILTER_LINEAR;
+    sc.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sc.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sc.maxLod = 0.0f;
+    if (vkCreateSampler(ctx.device(), &sc, nullptr, &m_reflSampler) != VK_SUCCESS) {
+      GF_LOG_ERROR(kTag, "reflection sampler create failed");
+      return false;
+    }
+  }
+
+  m_reflUboBuffers.resize(m_framesInFlight);
+  m_reflUboMemories.resize(m_framesInFlight);
+  m_reflUboMapped.resize(m_framesInFlight);
+  m_reflDescriptorSets.resize(m_framesInFlight);
 
   for (uint32_t i = 0; i < m_framesInFlight; ++i) {
     if (vkCreateBuffer(ctx.device(), &bi, nullptr, &m_uboBuffers[i]) != VK_SUCCESS) {
@@ -548,8 +587,199 @@ bool ScenePass::createUniformBuffers(VulkanContext& ctx) {
     w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     w.pBufferInfo = &dbi;
     vkUpdateDescriptorSets(ctx.device(), 1, &w, 0, nullptr);
+
+    // Mirror UBO + mirror descriptor set (same layout; the water shader
+    // samples the reflection target through binding 1 in BOTH sets).
+    if (vkCreateBuffer(ctx.device(), &bi, nullptr, &m_reflUboBuffers[i]) != VK_SUCCESS) {
+      GF_LOG_ERROR(kTag, "vkCreateBuffer failed for mirror UBO");
+      return false;
+    }
+    vkGetBufferMemoryRequirements(ctx.device(), m_reflUboBuffers[i], &req);
+    memType = ctx.findMemoryType(req.memoryTypeBits,
+                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                 | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (memType == UINT32_MAX) {
+      GF_LOG_ERROR(kTag, "No host-visible memory for mirror UBO");
+      return false;
+    }
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = memType;
+    if (vkAllocateMemory(ctx.device(), &mai, nullptr, &m_reflUboMemories[i]) != VK_SUCCESS ||
+        vkBindBufferMemory(ctx.device(), m_reflUboBuffers[i], m_reflUboMemories[i], 0) != VK_SUCCESS ||
+        vkMapMemory(ctx.device(), m_reflUboMemories[i], 0, size, 0, &m_reflUboMapped[i]) != VK_SUCCESS) {
+      GF_LOG_ERROR(kTag, "mirror UBO setup failed");
+      return false;
+    }
+    std::memset(m_reflUboMapped[i], 0, size);
+
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &setLayout;
+    if (vkAllocateDescriptorSets(ctx.device(), &ai, &m_reflDescriptorSets[i]) != VK_SUCCESS) {
+      GF_LOG_ERROR(kTag, "vkAllocateDescriptorSets failed for mirror scene");
+      return false;
+    }
+    VkDescriptorBufferInfo rdbi{m_reflUboBuffers[i], 0, size};
+    VkWriteDescriptorSet rw{};
+    rw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    rw.dstSet = m_reflDescriptorSets[i];
+    rw.dstBinding = 0;
+    rw.descriptorCount = 1;
+    rw.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    rw.pBufferInfo = &rdbi;
+    vkUpdateDescriptorSets(ctx.device(), 1, &rw, 0, nullptr);
+  }
+
+  // Binding 1 (reflection sampler) points at the reflection color view.
+  if (!updateReflectionDescriptors()) return false;
+  return true;
+}
+
+bool ScenePass::updateReflectionDescriptors() {
+  if (m_reflSampler == VK_NULL_HANDLE || m_reflColor.view == VK_NULL_HANDLE) return false;
+  std::vector<VkDescriptorImageInfo> infos(m_reflDescriptorSets.size());
+  std::vector<VkWriteDescriptorSet> writes(m_reflDescriptorSets.size());
+  for (size_t i = 0; i < m_reflDescriptorSets.size(); ++i) {
+    infos[i] = {};
+    infos[i].imageView = m_reflColor.view;
+    infos[i].sampler = m_reflSampler;
+    infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    writes[i] = {};
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = m_reflDescriptorSets[i];
+    writes[i].dstBinding = 1;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[i].pImageInfo = &infos[i];
+    // The main scene set samples the same reflection target.
+    writes[i].dstSet = m_descriptorSets[i];
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &writes[i], 0, nullptr);
   }
   return true;
+}
+
+bool ScenePass::createReflectionTargets(VulkanContext& ctx) {
+  m_reflWidth = std::max(1u, m_width / 2);
+  m_reflHeight = std::max(1u, m_height / 2);
+  VkPhysicalDevice mem = ctx.physicalDevice();
+  m_reflColor.format = chooseFormat(mem, {VK_FORMAT_R16G16B16A16_SFLOAT,
+                                          VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                                          VK_FORMAT_B8G8R8A8_UNORM},
+                                    VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
+  m_reflMatInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+  m_reflDepth.format = chooseFormat(mem, {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT},
+                                    VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
+  if (m_reflColor.format == VK_FORMAT_UNDEFINED || m_reflDepth.format == VK_FORMAT_UNDEFINED) {
+    GF_LOG_ERROR(kTag, "No suitable reflection target formats");
+    return false;
+  }
+
+  auto createImage = [&](VkFormat fmt, VkImageUsageFlags usage,
+                         VkImageAspectFlags aspect,
+                         OffscreenImage& img) -> bool {
+    VkImageCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = {m_reflWidth, m_reflHeight, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = usage;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(ctx.device(), &ici, nullptr, &img.image) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(ctx.device(), img.image, &req);
+    uint32_t memType = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memType == UINT32_MAX) { vkDestroyImage(ctx.device(), img.image, nullptr); img.image = VK_NULL_HANDLE; return false; }
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = memType;
+    if (vkAllocateMemory(ctx.device(), &mai, nullptr, &img.memory) != VK_SUCCESS ||
+        vkBindImageMemory(ctx.device(), img.image, img.memory, 0) != VK_SUCCESS) {
+      if (img.memory) vkFreeMemory(ctx.device(), img.memory, nullptr);
+      if (img.image) vkDestroyImage(ctx.device(), img.image, nullptr);
+      img.memory = VK_NULL_HANDLE; img.image = VK_NULL_HANDLE;
+      return false;
+    }
+    VkImageViewCreateInfo iv{};
+    iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    iv.image = img.image;
+    iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    iv.format = fmt;
+    iv.subresourceRange = {aspect, 0, 1, 0, 1};
+    if (vkCreateImageView(ctx.device(), &iv, nullptr, &img.view) != VK_SUCCESS) {
+      vkFreeMemory(ctx.device(), img.memory, nullptr);
+      vkDestroyImage(ctx.device(), img.image, nullptr);
+      img.memory = VK_NULL_HANDLE; img.image = VK_NULL_HANDLE;
+      return false;
+    }
+    return true;
+  };
+
+  if (!createImage(m_reflColor.format,
+                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                   VK_IMAGE_ASPECT_COLOR_BIT, m_reflColor)) return false;
+  if (!createImage(m_reflMatInfo.format,
+                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                   VK_IMAGE_ASPECT_COLOR_BIT, m_reflMatInfo)) return false;
+  if (!createImage(m_reflDepth.format,
+                   VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                   VK_IMAGE_ASPECT_DEPTH_BIT, m_reflDepth)) return false;
+  return true;
+}
+
+bool ScenePass::createReflectionFramebuffer(VulkanContext& ctx) {
+  if (m_reflFramebuffer != VK_NULL_HANDLE) return true;
+  std::array<VkImageView, 3> attachments = {
+      m_reflColor.view, m_reflMatInfo.view, m_reflDepth.view};
+  VkFramebufferCreateInfo fb{};
+  fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+  fb.renderPass = m_renderPass;
+  fb.attachmentCount = 3;
+  fb.pAttachments = attachments.data();
+  fb.width = m_reflWidth;
+  fb.height = m_reflHeight;
+  fb.layers = 1;
+  if (vkCreateFramebuffer(ctx.device(), &fb, nullptr, &m_reflFramebuffer) != VK_SUCCESS) {
+    GF_LOG_ERROR(kTag, "reflection framebuffer create failed");
+    return false;
+  }
+  return true;
+}
+
+void ScenePass::destroyReflectionTargets() {
+  if (m_ctx == nullptr) return;
+  auto destroy = [&](OffscreenImage& img) {
+    if (img.view != VK_NULL_HANDLE) { vkDestroyImageView(m_ctx->device(), img.view, nullptr); img.view = VK_NULL_HANDLE; }
+    if (img.image != VK_NULL_HANDLE) { vkDestroyImage(m_ctx->device(), img.image, nullptr); img.image = VK_NULL_HANDLE; }
+    if (img.memory != VK_NULL_HANDLE) { vkFreeMemory(m_ctx->device(), img.memory, nullptr); img.memory = VK_NULL_HANDLE; }
+    img.format = VK_FORMAT_UNDEFINED;
+  };
+  if (m_reflFramebuffer != VK_NULL_HANDLE) {
+    vkDestroyFramebuffer(m_ctx->device(), m_reflFramebuffer, nullptr);
+    m_reflFramebuffer = VK_NULL_HANDLE;
+  }
+  destroy(m_reflColor);
+  destroy(m_reflMatInfo);
+  destroy(m_reflDepth);
+}
+
+void ScenePass::destroyReflectionGeometry() {
+  if (m_ctx == nullptr) return;
+  if (m_reflVertexBuffer != VK_NULL_HANDLE) vkDestroyBuffer(m_ctx->device(), m_reflVertexBuffer, nullptr);
+  if (m_reflIndexBuffer != VK_NULL_HANDLE) vkDestroyBuffer(m_ctx->device(), m_reflIndexBuffer, nullptr);
+  if (m_reflVertexMemory != VK_NULL_HANDLE) vkFreeMemory(m_ctx->device(), m_reflVertexMemory, nullptr);
+  if (m_reflIndexMemory != VK_NULL_HANDLE) vkFreeMemory(m_ctx->device(), m_reflIndexMemory, nullptr);
+  m_reflVertexBuffer = VK_NULL_HANDLE;
+  m_reflIndexBuffer = VK_NULL_HANDLE;
+  m_reflVertexMemory = VK_NULL_HANDLE;
+  m_reflIndexMemory = VK_NULL_HANDLE;
+  m_reflVerts.clear();
+  m_reflIndices.clear();
+  m_reflDraws.clear();
 }
 
 void ScenePass::destroyUniformBuffers() {
@@ -564,6 +794,20 @@ void ScenePass::destroyUniformBuffers() {
   m_uboMemories.clear();
   m_uboMapped.clear();
   m_descriptorSets.clear();
+  for (auto& mem : m_reflUboMemories) {
+    if (mem != VK_NULL_HANDLE) vkFreeMemory(m_ctx->device(), mem, nullptr);
+  }
+  for (auto& buf : m_reflUboBuffers) {
+    if (buf != VK_NULL_HANDLE) vkDestroyBuffer(m_ctx->device(), buf, nullptr);
+  }
+  m_reflUboBuffers.clear();
+  m_reflUboMemories.clear();
+  m_reflUboMapped.clear();
+  m_reflDescriptorSets.clear();
+  if (m_reflSampler != VK_NULL_HANDLE) {
+    vkDestroySampler(m_ctx->device(), m_reflSampler, nullptr);
+    m_reflSampler = VK_NULL_HANDLE;
+  }
 }
 
 bool ScenePass::createPipeline(VulkanContext& ctx) {
@@ -947,6 +1191,179 @@ void ScenePass::uploadDynamic() {
 // ---------------------------------------------------------------------------
 // Recording
 // ---------------------------------------------------------------------------
+
+void ScenePass::setReflectionMeshes(std::vector<assets::Mesh> meshes) {
+  bakeMeshes(meshes, m_reflVerts, m_reflIndices, m_reflDraws);
+  if (m_ctx) uploadReflectionGeometry(*m_ctx);
+}
+
+bool ScenePass::uploadReflectionGeometry(VulkanContext& ctx) {
+  const VkDeviceSize vertBytes = m_reflVerts.size();
+  const VkDeviceSize idxBytes = static_cast<VkDeviceSize>(m_reflIndices.size()) * 4;
+  if (vertBytes == 0 || idxBytes == 0) return true;
+
+  auto makeBuf = [&](VkDeviceSize size, VkBufferUsageFlags usage,
+                     VkBuffer& buf, VkDeviceMemory& mem) -> bool {
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = size;
+    bi.usage = usage;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(ctx.device(), &bi, nullptr, &buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(ctx.device(), buf, &req);
+    uint32_t memType = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memType == UINT32_MAX) return false;
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = memType;
+    if (vkAllocateMemory(ctx.device(), &mai, nullptr, &mem) != VK_SUCCESS) return false;
+    return vkBindBufferMemory(ctx.device(), buf, mem, 0) == VK_SUCCESS;
+  };
+
+  if (!makeBuf(vertBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, m_reflVertexBuffer, m_reflVertexMemory) ||
+      !makeBuf(idxBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, m_reflIndexBuffer, m_reflIndexMemory)) {
+    GF_LOG_ERROR(kTag, "reflection geometry buffers create failed");
+    return false;
+  }
+
+  // One staging upload through the shared staging buffer.
+  if (m_stagingCapacity < vertBytes + idxBytes) {
+    if (m_stagingBuffer != VK_NULL_HANDLE) {
+      vkDestroyBuffer(ctx.device(), m_stagingBuffer, nullptr);
+      vkFreeMemory(ctx.device(), m_stagingMemory, nullptr);
+      m_stagingMapped = nullptr;
+    }
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = vertBytes + idxBytes;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = bi.size;
+    mai.memoryTypeIndex = ctx.findMemoryType(0xFFFFFFFF,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkCreateBuffer(ctx.device(), &bi, nullptr, &m_stagingBuffer) != VK_SUCCESS ||
+        vkAllocateMemory(ctx.device(), &mai, nullptr, &m_stagingMemory) != VK_SUCCESS ||
+        vkBindBufferMemory(ctx.device(), m_stagingBuffer, m_stagingMemory, 0) != VK_SUCCESS ||
+        vkMapMemory(ctx.device(), m_stagingMemory, 0, bi.size, 0, &m_stagingMapped) != VK_SUCCESS) {
+      GF_LOG_ERROR(kTag, "reflection staging realloc failed");
+      return false;
+    }
+    m_stagingCapacity = bi.size;
+  }
+  std::memcpy(m_stagingMapped, m_reflVerts.data(), vertBytes);
+  std::memcpy(static_cast<uint8_t*>(m_stagingMapped) + vertBytes, m_reflIndices.data(), idxBytes);
+
+  VkCommandBufferAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  ai.commandPool = ctx.commandPool();
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VkCommandBuffer cb = VK_NULL_HANDLE;
+  if (vkAllocateCommandBuffers(ctx.device(), &ai, &cb) != VK_SUCCESS) return false;
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(cb, &bi);
+  VkBufferCopy copies[2] = {{0, 0, vertBytes}, {vertBytes, 0, idxBytes}};
+  vkCmdCopyBuffer(cb, m_stagingBuffer, m_reflVertexBuffer, 1, &copies[0]);
+  vkCmdCopyBuffer(cb, m_stagingBuffer, m_reflIndexBuffer, 1, &copies[1]);
+  vkEndCommandBuffer(cb);
+  VkSubmitInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cb;
+  vkQueueSubmit(ctx.graphicsQueue(), 1, &si, VK_NULL_HANDLE);
+  vkQueueWaitIdle(ctx.graphicsQueue());
+  vkFreeCommandBuffers(ctx.device(), ctx.commandPool(), 1, &cb);
+  GF_LOG_INFO(kTag, "reflection geometry uploaded: %zu draws, %zu verts", m_reflDraws.size(), vertBytes / kVertexStride);
+  return true;
+}
+
+void ScenePass::recordReflection(VkCommandBuffer cb, uint32_t frameIndex) {
+  if (m_reflDraws.empty() || m_reflFramebuffer == VK_NULL_HANDLE) return;
+
+  // Mirror UBO: same lighting/time, mirrored projection baked by the caller.
+  SceneUBO mirror = m_ubo;
+  std::memcpy(m_reflUboMapped[frameIndex], &mirror, sizeof(SceneUBO));
+
+  VkBufferMemoryBarrier2 uboBarrier{};
+  uboBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+  uboBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+  uboBarrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+  uboBarrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT
+                             | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
+                             | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  uboBarrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT
+                             | VK_ACCESS_2_INDEX_READ_BIT
+                             | VK_ACCESS_2_UNIFORM_READ_BIT;
+  uboBarrier.buffer = m_reflUboBuffers[frameIndex];
+  uboBarrier.size = VK_WHOLE_SIZE;
+  VkDependencyInfo dep{};
+  dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+  dep.bufferMemoryBarrierCount = 1;
+  dep.pBufferMemoryBarriers = &uboBarrier;
+  vkCmdPipelineBarrier2(cb, &dep);
+
+  VkClearValue clears[3] = {};
+  {
+    VkClearColorValue sky{};
+    sky.float32[3] = 1.0f;
+    clears[0].color = sky; // dark sky in the reflection
+    clears[1].color = sky;
+    clears[2].depthStencil = {1.0f, 0};
+  }
+  VkRenderPassBeginInfo rpBegin{};
+  rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+  rpBegin.renderPass = m_renderPass;
+  rpBegin.framebuffer = m_reflFramebuffer;
+  rpBegin.renderArea = {{0, 0}, {m_reflWidth, m_reflHeight}};
+  rpBegin.clearValueCount = 3;
+  rpBegin.pClearValues = clears;
+  vkCmdBeginRenderPass(cb, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+  VkViewport viewport{0.0f, 0.0f, static_cast<float>(m_reflWidth),
+                      static_cast<float>(m_reflHeight), 0.0f, 1.0f};
+  vkCmdSetViewport(cb, 0, 1, &viewport);
+  VkRect2D scissor{{0, 0}, {m_reflWidth, m_reflHeight}};
+  vkCmdSetScissor(cb, 0, 1, &scissor);
+
+  VkDescriptorSet set = m_reflDescriptorSets[frameIndex];
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout,
+                          0, 1, &set, 0, nullptr);
+
+  VkDeviceSize vboOffset = 0;
+  vkCmdBindVertexBuffers(cb, 0, 1, &m_reflVertexBuffer, &vboOffset);
+  vkCmdBindIndexBuffer(cb, m_reflIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+
+  for (const DrawCall& dc : m_reflDraws) {
+    vkCmdDrawIndexed(cb, dc.indexCount, 1, dc.indexOffset, 0, 0);
+  }
+
+  vkCmdEndRenderPass(cb);
+
+  // The render pass leaves the reflection target SHADER_READ_ONLY; order the
+  // writes against the scene pass that samples it.
+  VkImageMemoryBarrier2 imgBarrier{};
+  imgBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+  imgBarrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  imgBarrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  imgBarrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  imgBarrier.dstAccessMask = VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT;
+  imgBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  imgBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  imgBarrier.image = m_reflColor.image;
+  imgBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  VkDependencyInfo imgDep{};
+  imgDep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+  imgDep.imageMemoryBarrierCount = 1;
+  imgDep.pImageMemoryBarriers = &imgBarrier;
+  vkCmdPipelineBarrier2(cb, &imgDep);
+}
 
 void ScenePass::recordScene(VkCommandBuffer cb, uint32_t frameIndex) {
   static int s_recLog = 0;

@@ -19,6 +19,7 @@ layout(set = 0, binding = 0) uniform SceneUBO {
   vec4 lightColor;     // rgb intensity, w = ambient intensity
   float time;
   float pad0, pad1, pad2;
+  mat4 mirrorViewProj;  // mirrored camera matrix for planar water reflections
 } ubo;
 
 void main() {

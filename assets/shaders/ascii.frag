@@ -126,7 +126,7 @@ vec3 tonemap(vec3 c) {
   // the swapchain is an sRGB 8-bit format, so the driver applies the final
   // linear->sRGB encode when the render pass stores (doing pow() here too
   // would double-gamma the image).
-  c *= 1.25; // gentle lift; anything above ~2 washed the whole scene to white
+  c *= 1.65; // gentle lift; anything above ~2 washed the whole scene to white
   c = c / (1.0 + c);
   return max(c, vec3(0.0));
 }
@@ -156,7 +156,7 @@ void main() {
   vec3 tinted = tonemap(c);
   if (uBO.pad1 > 0.5) { outColor = vec4(tinted, 1.0); return; } // TEMP DEBUG
   float lum = dot(tinted, vec3(0.2126, 0.7152, 0.0722));
-  lum = pow(lum, 0.72); // gamma lift so mid/dark cells still read as glyphs
+  lum = pow(lum, 0.66); // gamma lift so mid/dark cells still read as glyphs
 
   if (mat == MAT_MAGIC) {
     lum = min(1.0, lum * 1.8 + 0.25); // FX always read bright
@@ -167,7 +167,7 @@ void main() {
     lum *= 1.15;
   } else if (mat == MAT_GROUND) {
     // Pushed-down ground: faint specks, characters and structures pop on top.
-    lum *= 0.38;
+    lum *= 0.50;
   }
 
   // Ground dropout: a stable per-cell hash thins the ground into scattered

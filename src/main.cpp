@@ -194,6 +194,27 @@ int main(int argc, char** argv) {
                       lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
         GF_LOG_INFO("scene", buf);
     }
+    // Planar reflection set: everything except the water plane and the arena
+    // floor (mirroring those would just put backfaces under the surface).
+    // Mirrored across the water plane y=-0.55, normals flipped; winding stays
+    // because the scene pipeline disables backface culling.
+    {
+        constexpr float kWaterY = -0.55f;
+        std::vector<Mesh> reflStatics;
+        for (const Mesh& src : statics) {
+            if (src.Vertices.empty()) continue;
+            const auto mat = src.Vertices[0].Material;
+            if (mat == MaterialId::Water || mat == MaterialId::Ground) continue;
+            Mesh m = src;
+            for (auto& v : m.Vertices) {
+                v.Position.y = 2.0f * kWaterY - v.Position.y;
+                v.Normal.y = -v.Normal.y;
+            }
+            reflStatics.push_back(std::move(m));
+        }
+        scene.setReflectionMeshes(std::move(reflStatics));
+    }
+
     scene.setStaticMeshes(std::move(statics));
 
     // Dynamic: training dummy near the tower + the player avatar. The avatar
@@ -420,8 +441,22 @@ int main(int argc, char** argv) {
                 kNearZ, kFarZ);
             scene.setViewProjection(proj * view);
             scene.setCameraPosition(g_camPos);
-            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.0f, 0.95f, 0.85f), 0.18f);
+            scene.setLight(glm::vec3(0.4f, 0.8f, 0.35f), glm::vec3(1.0f, 0.95f, 0.85f), 0.30f);
             scene.setTime(elapsed);
+
+            // Planar reflection: mirror the view across the water plane
+            // (y = -0.55) and render the mirrored statics into the half-res
+            // target the water shader samples.
+            {
+                constexpr float kWaterY = -0.55f;
+                // T(0,y0,0) * S(1,-1,1) * T(0,-y0,0), built by hand:
+                // y' = -y + 2*y0.
+                glm::mat4 mirror(1.0f);
+                mirror[1][1] = -1.0f;
+                mirror[1][3] = 2.0f * kWaterY;
+                scene.setMirrorViewProjection(proj * view * mirror);
+            }
+            scene.recordReflection(cb, currentImage);
 
             scene.recordScene(cb, currentImage);
             if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded scene", loopIter);
