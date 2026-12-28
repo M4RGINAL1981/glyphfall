@@ -130,7 +130,14 @@ target_link_libraries(glyphfall_core PUBLIC
   ${GLYPHFALL_VULKAN_LIB}
 )
 
-# --- Game executable (added once src/main.cpp exists) ------------------------
+# --- Game logic (player FSM, combat) ------------------------------------------
+add_library(glyphfall_game STATIC
+  src/game/PlayerController.cpp
+  src/combat/DummyCombatant.cpp
+)
+target_include_directories(glyphfall_game PUBLIC src)
+target_link_libraries(glyphfall_game PUBLIC glyphfall_assets)
+
 # --- Render library -----------------------------------------------------------
 add_library(glyphfall_render STATIC
   src/render/VulkanContext.cpp
@@ -146,7 +153,7 @@ target_link_libraries(glyphfall_render PUBLIC
 if(EXISTS ${GLYPHFALL_ROOT}/src/main.cpp)
   # Console subsystem: `main()` entry point, logger writes to stdout.
   add_executable(glyphfall src/main.cpp)
-  target_link_libraries(glyphfall PRIVATE glyphfall_core glyphfall_render glyphfall_assets)
+  target_link_libraries(glyphfall PRIVATE glyphfall_core glyphfall_render glyphfall_assets glyphfall_game)
   # Compile scene shaders into assets/shaders/spv before linking the exe.
   glyphfall_compile_shaders(TARGET glyphfall
     SOURCES ${GLYPHFALL_ROOT}/assets/shaders/scene.vert

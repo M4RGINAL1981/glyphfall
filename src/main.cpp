@@ -12,6 +12,8 @@
 #include "render/ScenePass.hpp"
 #include "render/VulkanContext.hpp"
 #include "assets/meshes/ProceduralMesh.hpp"
+#include "game/PlayerController.hpp"
+#include "combat/DummyCombatant.hpp"
 
 #include <SDL3/SDL.h>
 #include <vulkan/vulkan.h>
@@ -53,8 +55,10 @@ void PumpEvents(gf::platform::Input& input, bool& running) {
 // angle; WASD pans the target, wheel zooms, Q/E rotates yaw. ASCII cell size
 // follows the zoom distance -> glyph LOD when zooming out/in.
 glm::vec3 g_camTarget{0.f, 0.f, 6.f};
-glm::vec3 g_playerPos{0.f, 0.f, 6.f}; // third-person avatar ground position
 float     g_camYaw     = 0.f;
+gf::game::PlayerController   g_player;
+gf::combat::DummyCombatant   g_dummy;
+bool     g_lockOn      = false; // lock-on to the dummy (Q toggles)
 float     g_camDist    = 26.f;   // current (smoothed)
 float     g_camDistGoal = 26.f;  // wheel target
 constexpr float kCamPitch = -1.02f;  // ~58 deg down: readable top-down
@@ -191,12 +195,11 @@ int main(int argc, char** argv) {
     // Dynamic: training dummy near the tower + the player avatar. The avatar
     // mesh is re-positioned every frame — the game is third-person: a visible
     // low-poly character stands on the ground and the camera follows it.
+    // Clean origin-centred templates; world placement happens per frame.
     Mesh dummyTemplate = MakeMannequin(1.8f);
-    for (auto& v : dummyTemplate.Vertices) {
-        v.Position.x += 4.0f;
-        v.Position.z += -2.0f;
-    }
     Mesh playerTemplate = MakeMannequin(1.8f);
+    g_player.reset(glm::vec3{0.f, 0.f, 6.f});
+    g_dummy.reset(glm::vec3{4.f, 0.f, -2.f});
 
     // ---- ASCII presentation pass (replaces the provisional HDR blit) ------
     gf::render::AsciiPass ascii;
@@ -263,16 +266,33 @@ int main(int argc, char** argv) {
                                    kDistMin, kDistMax);
         g_camDist += (g_camDistGoal - g_camDist) * std::min(1.0f, 8.0f * static_cast<float>(dt));
 
-        // Third-person movement: WASD drives the avatar on the ground plane
-        // (yaw-relative); the camera target springs after the avatar.
+        // Lock-on toggle (Q only — RMB stays reserved for camera drag).
+        if (input.pressed(Action::LockOn)) {
+            g_lockOn = !g_lockOn;
+            GF_LOG_INFO("combat", g_lockOn ? "lock-on: ON" : "lock-on: OFF");
+        }
+
+        // Camera-relative world movement direction for the player FSM.
         const glm::vec3 flatFwd{std::sin(g_camYaw), 0.f, -std::cos(g_camYaw)};
         const glm::vec3 flatRight{std::cos(g_camYaw), 0.f, std::sin(g_camYaw)};
-        const float moveSpeed = 6.0f * (input.held(Action::Sprint) ? 1.8f : 1.0f);
         const glm::vec2 mv = input.movement();
-        g_playerPos += (flatRight * mv.x + flatFwd * mv.y) * moveSpeed * static_cast<float>(dt);
-        g_playerPos.x = std::clamp(g_playerPos.x, -22.f, 22.f);
-        g_playerPos.z = std::clamp(g_playerPos.z, -22.f, 22.f);
-        const glm::vec3 springGoal{g_playerPos.x, 0.f, g_playerPos.z};
+        glm::vec3 moveDir = flatRight * mv.x + flatFwd * mv.y;
+        if (glm::length(moveDir) > 1.0f) moveDir = glm::normalize(moveDir);
+
+        // While locked on, the camera yaw eases toward the dummy so the
+        // player always faces the fight (DS3 lock-on feel).
+        if (g_lockOn && g_dummy.alive()) {
+            glm::vec3 toDummy = g_dummy.position() - g_player.position();
+            toDummy.y = 0.f;
+            if (glm::length(toDummy) > 0.5f) {
+                const float want = std::atan2(toDummy.x, -toDummy.z);
+                g_camYaw += std::remainder(want - g_camYaw, 6.2831853f)
+                          * std::min(1.0f, 6.0f * static_cast<float>(dt));
+            }
+        }
+
+        // Camera target springs after the avatar.
+        const glm::vec3 springGoal{g_player.position().x, 0.f, g_player.position().z};
         g_camTarget += (springGoal - g_camTarget) * std::min(1.0f, 6.0f * static_cast<float>(dt));
 
         const glm::vec3 front{
@@ -281,10 +301,24 @@ int main(int argc, char** argv) {
             -std::cos(g_camYaw) * std::cos(kCamPitch)};
         const glm::vec3 g_camPos = g_camTarget - front * g_camDist;
 
-        // --- Fixed simulation (physics/combat land in phase 3) ------------
+        // --- Fixed simulation: player FSM + dummy combat -------------------
         const int steps = step.Update(dt);
         for (int i = 0; i < steps; ++i) {
-            // Phase 3: world/combat/physics fixed update here.
+            gf::game::InputFrame inf;
+            inf.moveDir = moveDir;
+            inf.sprint = input.held(Action::Sprint);
+            inf.dodgePressed = input.consumeBufferedPress(Action::Dodge, 6, input.frame()) != 0;
+            inf.attackPressed = input.consumeBufferedPress(Action::Attack, 6, input.frame()) != 0;
+            const gf::game::HitEvent hit = g_player.step(inf);
+            if (hit.valid) g_dummy.takeHit(hit);
+            g_dummy.update(gf::game::PlayerController::kFixedDt,
+                           g_player.position(), g_player.iFramesActive());
+            if (g_dummy.consumeCounterHit()) g_player.takeDamage(12.0f);
+            // Arena bounds.
+            glm::vec3 p = g_player.position();
+            p.x = std::clamp(p.x, -22.f, 22.f);
+            p.z = std::clamp(p.z, -22.f, 22.f);
+            g_player.setPosition(p);
         }
         (void)step.Alpha();
 
@@ -292,15 +326,33 @@ int main(int argc, char** argv) {
         // Keep the avatar under the camera target: translate the template and
         // re-upload dynamic meshes (player + dummy, ~200 tris total).
         {
+            // Player: rotate the clean template by facing yaw, squash while
+            // rolling, then translate to the FSM position.
             Mesh playerMesh = playerTemplate;
-            for (auto& v : playerMesh.Vertices) v.Position += g_playerPos;
+            const float squash = g_player.rollSquash();
+            const float yScale = 1.0f - 0.35f * squash;
+            const float cy = std::cos(g_player.yaw());
+            const float sy = std::sin(g_player.yaw());
+            for (auto& v : playerMesh.Vertices) {
+                const glm::vec3 p = v.Position;
+                v.Position = glm::vec3{cy * p.x - sy * p.z, p.y * yScale, sy * p.x + cy * p.z}
+                           + g_player.position();
+            }
+            // Dummy: translate to its position; flash Magic material while
+            // hit or dead so the ASCII pass pops it.
             Mesh dummyMesh = dummyTemplate;
+            const bool flash = g_dummy.flashFrames() > 0 || !g_dummy.alive();
+            for (auto& v : dummyMesh.Vertices) {
+                v.Position += g_dummy.position();
+                if (flash) v.Material = MaterialId::Magic;
+            }
             scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh)});
             scene.uploadDynamic();
         }
         if (loopIter < 5)
             GF_LOG_INFO("camera", "player=(%.1f, %.1f) target=(%.1f, %.1f) dist=%.1f",
-                        g_playerPos.x, g_playerPos.z, g_camTarget.x, g_camTarget.z, g_camDist);
+                        g_player.position().x, g_player.position().z,
+                        g_camTarget.x, g_camTarget.z, g_camDist);
 
         const uint32_t imgCount = ctx.imageCount();
         const uint32_t waitIdx = imageAcquired ? currentImage : 0u;
