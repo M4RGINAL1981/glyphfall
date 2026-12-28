@@ -456,7 +456,10 @@ int main(int argc, char** argv) {
                 mirror[1][3] = 2.0f * kWaterY;
                 scene.setMirrorViewProjection(proj * view * mirror);
             }
-            scene.recordReflection(cb, currentImage);
+            // A/B perf switch: GF_NO_REFL=1 skips the mirror pass.
+            if (!std::getenv("GF_NO_REFL")) {
+                scene.recordReflection(cb, currentImage);
+            }
 
             scene.recordScene(cb, currentImage);
             if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded scene", loopIter);

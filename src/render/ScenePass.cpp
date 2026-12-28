@@ -2056,7 +2056,8 @@ void ScenePass::dumpHDR(const char* path) {
           row[x * 4 + 1] = enc(g);
           row[x * 4 + 2] = enc(b);
         }
-        fwrite(row.data(), 1, row.size(), f);
+        // P6 is RGB: only the first w*3 bytes of the RGBA row go to file.
+        fwrite(row.data(), 1, size_t(w) * 3, f);
       }
       fclose(f);
       GF_LOG_INFO(kTag, "HDR dumped to %s (%ux%u)", path, w, h);
