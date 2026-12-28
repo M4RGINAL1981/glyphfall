@@ -167,6 +167,11 @@ int main(int argc, char** argv) {
     statics.push_back(std::move(water));
     statics.push_back(MakeBonfire());
     statics.push_back(MakeMossPatch(3.0f, 14));
+    // Arcane rune rings: one close around the tower base, one wider outside
+    // the pillar ring. Both are flat Magic-material bands animated in
+    // scene.frag (rotating sweep), so they read as rotating magic circles.
+    statics.push_back(MakeRuneRing(6.0f, 28, 0.06f, 0.55f));
+    statics.push_back(MakeRuneRing(11.5f, 44, 0.06f, 0.35f));
     // Debug: per-mesh bounds so a runaway generator is obvious in the log.
     for (size_t i = 0; i < statics.size(); ++i) {
         glm::vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};

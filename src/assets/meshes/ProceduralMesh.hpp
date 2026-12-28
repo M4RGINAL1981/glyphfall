@@ -40,4 +40,9 @@ Mesh MakeColumn(float radius = 0.5f, float height = 3.0f);
 // A mossy grass tuft patch: crossed quads tinted Moss, placed around origin.
 Mesh MakeMossPatch(float radius = 2.0f, int tufts = 12);
 
+// Magic rune ring: flat annulus of glowing dashes (Magic material) lying on
+// the XZ plane at height `y`, centred on the origin. `dashes` is the segment
+// count (clamped to >= 6), `width` the band thickness in meters.
+Mesh MakeRuneRing(float radius = 5.0f, int dashes = 24, float y = 0.06f, float width = 0.6f);
+
 } // namespace glyphfall::assets

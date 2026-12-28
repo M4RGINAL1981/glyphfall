@@ -107,6 +107,15 @@ void main() {
   float emis = materialEmissive(id);
   if (emis > 0.0) {
     float pulse = 0.75 + 0.25 * sin(ubo.time * 3.0 + inWorldPos.y * 2.0);
+    if (id == MAT_MAGIC) {
+      // Arcane sweep: a dash of light rotating around the world Y axis (this
+      // is what makes the rune ring look like it is turning) multiplied by a
+      // wave climbing upward, so beams/rings shimmer instead of flashing.
+      float ang = atan(inWorldPos.z, inWorldPos.x); // GLSL: atan(y, x)
+      float sweep = 0.60 + 0.40 * sin(ang * 5.0 - ubo.time * 1.8);
+      float rise  = 0.78 + 0.22 * sin(inWorldPos.y * 3.0 - ubo.time * 3.2);
+      pulse *= sweep * rise;
+    }
     color += albedo * emis * pulse;
   }
   if (id == MAT_WATER) {

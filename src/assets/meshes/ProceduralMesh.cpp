@@ -399,4 +399,31 @@ Mesh MakeMossPatch(float radius, int tufts) {
   return m;
 }
 
+// Magic rune ring: a flat annulus of glowing dash segments on the XZ plane
+// (material = Magic). Dashes have gaps and slight radius jitter so the ring
+// reads as an arcane circle rather than a solid band. `y` lifts it above the
+// floor to avoid z-fighting.
+Mesh MakeRuneRing(float radius, int dashes, float y, float width) {
+  MeshBuilder b;
+  Rng rng(0x4D0A5u);
+  const int n = std::max(6, dashes);
+  const float step = 6.2831853f / static_cast<float>(n);
+  const float fill = 0.55f; // fraction of each step occupied by a dash
+  for (int i = 0; i < n; ++i) {
+    const float a0 = static_cast<float>(i) * step;
+    const float a1 = a0 + step * fill;
+    const float jitter = (rng.NextFloat() - 0.5f) * 0.12f;
+    const float rIn = radius - width * 0.5f + jitter;
+    const float rOut = radius + width * 0.5f + jitter;
+    const glm::vec3 p0{std::cos(a0) * rIn, y, std::sin(a0) * rIn};
+    const glm::vec3 p1{std::cos(a0) * rOut, y, std::sin(a0) * rOut};
+    const glm::vec3 p2{std::cos(a1) * rOut, y, std::sin(a1) * rOut};
+    const glm::vec3 p3{std::cos(a1) * rIn, y, std::sin(a1) * rIn};
+    b.AddQuad(p0, p1, p2, p3, MaterialId::Magic, {0.0f, 1.0f, 0.0f});
+  }
+  Mesh m = std::move(b).Finish();
+  GF_LOG_INFO("Mesh", "Rune ring r=%.1f dashes=%d tris=%u", radius, n, m.TriangleCount());
+  return m;
+}
+
 } // namespace glyphfall::assets
