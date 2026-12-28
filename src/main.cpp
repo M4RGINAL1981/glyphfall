@@ -353,13 +353,14 @@ int main(int argc, char** argv) {
             scene.recordScene(cb, currentImage);
             if (loopIter < 20) GF_LOG_INFO("trace", "iter %d: recorded scene", loopIter);
 
-            // ASCII pass: cell size follows zoom -> glyph LOD. Cells also
-            // scale with swapchain resolution so glyphs stay physically
-            // legible on high-DPI / 4K displays (was ~15px on a 4K panel).
+            // ASCII pass: the screen grid step is FIXED. Scaling cellSize with
+            // camera zoom made every glyph slide radially away from the screen
+            // corner on each zoom tick (the "wave crawl" bug). Zoom LOD is now
+            // carried by zoomLod in the shader (density/detail only).
+            // Cells still scale with swapchain resolution so glyphs stay
+            // physically legible on high-DPI / 4K displays.
             const float resScale = std::max(1.0f, ctx.swapchainExtent().height / 1080.0f);
-            // Bigger minimum cell: a 16px glyph crushed into a 7px cell turns
-            // into unreadable static; ~20px keeps characters legible.
-            const float cellH = std::clamp((8.0f + g_camDist * 0.55f) * resScale, 18.0f, 72.0f);
+            const float cellH = 20.0f * resScale;
             ascii.setCellSize(cellH * 0.5f, cellH);
             ascii.setZoomLod(g_camDist / 26.0f);
             ascii.setTime(elapsed);

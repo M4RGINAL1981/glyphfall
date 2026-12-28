@@ -63,8 +63,9 @@ int rampFor(int mat, int level) {
     return r[level];
   }
   if (mat == MAT_GROUND) {
-    // soil: sparse dots growing into dense blocks
-    int r[10] = int[10](0, 1, 2, 3, 6, 8, 13, 14, 16, 12);
+    // soil: very sparse specks only — the ground must never out-read the
+    // tower/ruins/characters (contrast rule from the art direction).
+    int r[10] = int[10](0, 0, 1, 2, 2, 3, 3, 4, 6, 8);
     return r[level];
   }
   // default: stone / classic ramp
@@ -139,6 +140,19 @@ void main() {
     lum += 0.10 * sin(uBO.time * 2.0 + uvCenter.x * 37.0 + uvCenter.y * 23.0);
   } else if (mat == MAT_MOSS) {
     lum *= 1.15;
+  } else if (mat == MAT_GROUND) {
+    // Pushed-down ground: faint specks, characters and structures pop on top.
+    lum *= 0.38;
+  }
+
+  // Ground dropout: a stable per-cell hash thins the ground into scattered
+  // specks instead of a continuous sheet. Zoom LOD thins it further when the
+  // camera pulls out (density-only LOD — the screen grid step itself NEVER
+  // changes, which used to make glyphs crawl radially on every zoom tick).
+  if (mat == MAT_GROUND) {
+    float cellHash = hash12(cellIdx + 211.0);
+    float density = mix(0.55, 0.30, clamp(uBO.zoomLod, 0.0, 1.0));
+    if (cellHash > density) { outColor = vec4(0.0); return; }
   }
 
   int level = clamp(int(lum * 9.999), 0, 9);
@@ -153,17 +167,22 @@ void main() {
   // instances per cell (a main one plus a fainter "ghost") overlap each
   // other, so the image reads as scattered characters instead of a spreadsheet
   // of identically-sized grid cells.
-  float s0 = hash12(cellIdx + 11.0);
-  float s1 = hash12(cellIdx + 37.0);
-  float s2 = hash12(cellIdx + 71.0);
-  float s3 = hash12(cellIdx + 103.0);
-  float s4 = hash12(cellIdx + 157.0);
+  // World-ish anchoring: hashes mix the cell index with the (quantized)
+  // scene colour, so a cell keeps the same glyph identity while the camera
+  // orbits, and only changes when the underlying surface actually changes.
+  vec3 qCol = floor(tinted * 6.0);
+  vec2 anch = cellIdx * 1.37 + vec2(qCol.r, qCol.g + qCol.b) * 0.61;
+  float s0 = hash12(anch + 11.0);
+  float s1 = hash12(anch + 37.0);
+  float s2 = hash12(anch + 71.0);
+  float s3 = hash12(anch + 103.0);
+  float s4 = hash12(anch + 157.0);
 
   float mask = glyphAt(slot, cellUV,
                        vec4(s0, s1, s2, s3),
-                       0.60,   // rotAmp: +-34 deg
-                       0.60, 0.75,  // scale range 0.60..1.35
-                       0.34,  // position jitter, in cell units
+                       0.75,   // rotAmp: +-43 deg
+                       0.55, 0.85,  // scale range 0.55..1.40
+                       0.42,  // position jitter, in cell units (overlaps edges)
                        1.0);
 
   // Ghost instance: neighbouring ramp level, bigger, fainter, wider jitter —
