@@ -32,6 +32,7 @@ void Input::rebuildDefaults() {
     bind(Action::Interact,  SDL_SCANCODE_E, -1);
     bind(Action::LockOn,    SDL_SCANCODE_Q, SDL_BUTTON_RIGHT); // Q or RMB
     bind(Action::Pause,     SDL_SCANCODE_ESCAPE, -1);
+    bind(Action::Cast,      SDL_SCANCODE_G, -1);
 
     // Ctrl is a second binding for Attack — handle via OR in isActionDown.
     // Store it as a secondary scancode in the buffer map by re-binding?

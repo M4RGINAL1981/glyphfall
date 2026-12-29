@@ -24,6 +24,7 @@ enum class Action : int {
     Interact,
     LockOn,
     Pause,
+    Cast,   // arcane bolt projectile (G)
     ActionCount
 };
 

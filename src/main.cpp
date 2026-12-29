@@ -17,6 +17,7 @@
 #include "combat/DummyCombatant.hpp"
 #include "audio/AudioBus.hpp"
 #include "game/Particles.hpp"
+#include "game/ArcaneBolt.hpp"
 #include "ui/HudOverlay.hpp"
 
 #include <SDL3/SDL.h>
@@ -74,6 +75,8 @@ glm::vec3 g_camTarget{0.f, 0.f, 6.f};
 float     g_camYaw     = 0.f;
 gf::game::PlayerController   g_player;
 gf::combat::DummyCombatant   g_dummy;
+gf::game::ArcaneBoltSystem   g_bolts;
+float    g_castCooldown = 0.f;  // seconds until the next bolt cast
 bool     g_lockOn      = false; // lock-on to the dummy (Q toggles)
 float    g_fps         = 0.f;   // smoothed FPS for the HUD
 float     g_camDist    = 26.f;   // current (smoothed)
@@ -479,6 +482,48 @@ int main(int argc, char** argv) {
             }
             g_prevDummyAlive = g_dummy.alive();
 
+            // --- Arcane bolt (G): cast, flight, dummy hit, mote trail ------
+            {
+                constexpr float kDt = gf::game::PlayerController::kFixedDt;
+                g_castCooldown = std::max(0.f, g_castCooldown - kDt);
+                if (input.consumeBufferedPress(Action::Cast, 6, input.frame()) &&
+                    g_castCooldown <= 0.f) {
+                    g_castCooldown = 0.35f;
+                    const glm::vec3 origin = g_player.position() + glm::vec3{0.f, 1.1f, 0.f};
+                    glm::vec3 dir;
+                    if (g_lockOn) {
+                        dir = g_dummy.position() + glm::vec3{0.f, 1.0f, 0.f} - origin;
+                    } else {
+                        // Fly where the top-down camera looks (horizontal part).
+                        dir = glm::vec3(front.x, 0.f, front.z);
+                    }
+                    if (glm::length(dir) < 1e-4f) dir = glm::vec3{0.f, 0.f, 1.f};
+                    g_bolts.spawn(origin, dir);
+                    g_audio.play(gf::audio::SoundId::AttackSwing, 0.8f);
+                    g_particles.burst(origin, 6, 2.0f, 0.6f, 0.5f, 0.06f,
+                                      MaterialId::Magic, gf::game::ParticleKind::Mote);
+                }
+                glm::vec3 hitPos{};
+                bool hit = false;
+                g_bolts.update(kDt, g_dummy.position() + glm::vec3{0.f, 1.0f, 0.f},
+                               0.6f, hitPos, hit);
+                if (hit) {
+                    const gf::game::HitEvent bh{hitPos, 1.0f, 16.0f, 2.5f, true};
+                    if (g_dummy.takeHit(bh)) {
+                        g_audio.play(gf::audio::SoundId::HitParry, 0.7f);
+                        g_particles.burst(hitPos, 14, 5.0f, 0.8f, 0.6f, 0.08f,
+                                          MaterialId::Magic, gf::game::ParticleKind::Mote);
+                    }
+                }
+                // Trail: one drifting mote per alive bolt per fixed step.
+                for (const auto& b : g_bolts.bolts()) {
+                    if (b.alive) {
+                        g_particles.burst(b.pos, 1, 0.3f, 0.5f, 0.35f, 0.05f,
+                                          MaterialId::Magic, gf::game::ParticleKind::Mote);
+                    }
+                }
+            }
+
             // --- Audio: state edges + distance-driven footsteps ------------
             {
                 const auto st = g_player.state();
@@ -555,8 +600,11 @@ int main(int argc, char** argv) {
                 glm::normalize(glm::cross(front, glm::vec3{0.f, 1.f, 0.f}));
             const glm::vec3 camUp = glm::cross(camRight, front);
             g_particles.buildMesh(camRight, camUp, partMesh);
+            // Arcane bolts: glowing octahedron gems in flight.
+            Mesh boltMesh;
+            g_bolts.buildMesh(boltMesh);
             scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh),
-                                    std::move(partMesh)});
+                                    std::move(partMesh), std::move(boltMesh)});
             scene.uploadDynamic();
         }
         if (loopIter < 5)
