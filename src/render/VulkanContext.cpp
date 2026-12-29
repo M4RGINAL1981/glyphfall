@@ -108,17 +108,19 @@ void VulkanContext::shutdown() {
 bool VulkanContext::createDescriptorPool() {
     // Generous, fixed sizes: enough for every pass in the vertical slice
     // (scene UBO, ASCII UBO + atlas sampler, HUD, effects) across all sets.
+    // Scene: 2 sets/frame (main + reflection mirror, UBO + CIS each);
+    // Bloom: 3 stages/frame (CIS + storage chain). Sized with headroom.
     std::array<VkDescriptorPoolSize, 5> sizes{};
-    sizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64};
-    sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32};
-    sizes[2] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 32};
-    sizes[3] = {VK_DESCRIPTOR_TYPE_SAMPLER, 16};
-    sizes[4] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16};
+    sizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128};
+    sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128};
+    sizes[2] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64};
+    sizes[3] = {VK_DESCRIPTOR_TYPE_SAMPLER, 64};
+    sizes[4] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32};
 
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    pi.maxSets = 64;
+    pi.maxSets = 128;
     pi.poolSizeCount = static_cast<uint32_t>(sizes.size());
     pi.pPoolSizes = sizes.data();
     if (vkCreateDescriptorPool(m_device, &pi, nullptr, &m_descriptorPool) != VK_SUCCESS) {

@@ -636,24 +636,34 @@ bool ScenePass::createUniformBuffers(VulkanContext& ctx) {
 
 bool ScenePass::updateReflectionDescriptors() {
   if (m_reflSampler == VK_NULL_HANDLE || m_reflColor.view == VK_NULL_HANDLE) return false;
-  std::vector<VkDescriptorImageInfo> infos(m_reflDescriptorSets.size());
-  std::vector<VkWriteDescriptorSet> writes(m_reflDescriptorSets.size());
-  for (size_t i = 0; i < m_reflDescriptorSets.size(); ++i) {
+  const size_t n = m_reflDescriptorSets.size();
+  std::vector<VkDescriptorImageInfo> infos(n);
+  // Two writes per frame-in-flight: the mirror pass set AND the main scene
+  // set (the water shader samples the same reflection target via binding 1).
+  std::vector<VkWriteDescriptorSet> writes(n * 2);
+  for (size_t i = 0; i < n; ++i) {
     infos[i] = {};
     infos[i].imageView = m_reflColor.view;
     infos[i].sampler = m_reflSampler;
     infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    writes[i] = {};
-    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[i].dstSet = m_reflDescriptorSets[i];
-    writes[i].dstBinding = 1;
-    writes[i].descriptorCount = 1;
-    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[i].pImageInfo = &infos[i];
-    // The main scene set samples the same reflection target.
-    writes[i].dstSet = m_descriptorSets[i];
-    vkUpdateDescriptorSets(m_ctx->device(), 1, &writes[i], 0, nullptr);
+
+    writes[i * 2] = {};
+    writes[i * 2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i * 2].dstSet = m_reflDescriptorSets[i];
+    writes[i * 2].dstBinding = 1;
+    writes[i * 2].descriptorCount = 1;
+    writes[i * 2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[i * 2].pImageInfo = &infos[i];
+
+    writes[i * 2 + 1] = {};
+    writes[i * 2 + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i * 2 + 1].dstSet = m_descriptorSets[i];
+    writes[i * 2 + 1].dstBinding = 1;
+    writes[i * 2 + 1].descriptorCount = 1;
+    writes[i * 2 + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[i * 2 + 1].pImageInfo = &infos[i];
   }
+  vkUpdateDescriptorSets(m_ctx->device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
   return true;
 }
 
