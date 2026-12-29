@@ -138,6 +138,7 @@ add_library(glyphfall_game STATIC
   src/game/PlayerController.cpp
   src/game/Particles.cpp
   src/combat/DummyCombatant.cpp
+  src/combat/Raider.cpp
 )
 target_include_directories(glyphfall_game PUBLIC src)
 target_link_libraries(glyphfall_game PUBLIC glyphfall_assets)
