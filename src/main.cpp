@@ -15,6 +15,7 @@
 #include "assets/meshes/ProceduralMesh.hpp"
 #include "game/PlayerController.hpp"
 #include "combat/DummyCombatant.hpp"
+#include "combat/Raider.hpp"
 #include "audio/AudioBus.hpp"
 #include "game/Particles.hpp"
 #include "game/ArcaneBolt.hpp"
@@ -25,6 +26,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <array>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -75,6 +77,8 @@ glm::vec3 g_camTarget{0.f, 0.f, 6.f};
 float     g_camYaw     = 0.f;
 gf::game::PlayerController   g_player;
 gf::combat::DummyCombatant   g_dummy;
+std::array<gf::combat::Raider, 3> g_raid;      // pillar-ring raiders
+std::array<bool, 3> g_prevRaidAlive{true, true, true};
 gf::game::ArcaneBoltSystem   g_bolts;
 float    g_castCooldown = 0.f;  // seconds until the next bolt cast
 bool     g_lockOn      = false; // lock-on to the dummy (Q toggles)
@@ -321,6 +325,12 @@ int main(int argc, char** argv) {
     Mesh playerTemplate = MakeMannequin(1.8f);
     g_player.reset(glm::vec3{0.f, 0.f, 6.f});
     g_dummy.reset(glm::vec3{4.f, 0.f, -2.f});
+    // Raiders spawn on the pillar ring (radius 10), facing the tower.
+    for (int i = 0; i < 3; ++i) {
+        const float a = 0.7f + static_cast<float>(i) * 2.1f;
+        const glm::vec3 spawn{std::cos(a) * 10.0f, 0.f, std::sin(a) * 10.0f};
+        g_raid[i].reset(spawn, std::atan2(-spawn.x, -spawn.z));
+    }
 
     // ---- ASCII presentation pass (replaces the provisional HDR blit) ------
     gf::render::AsciiPass ascii;
@@ -482,6 +492,43 @@ int main(int argc, char** argv) {
             }
             g_prevDummyAlive = g_dummy.alive();
 
+            // --- Raiders: chase, swing, take the same HitEvents ------------
+            for (size_t i = 0; i < g_raid.size(); ++i) {
+                gf::combat::Raider& r = g_raid[i];
+                if (hit.valid && r.takeHit(hit)) {
+                    g_audio.play(gf::audio::SoundId::HitFlesh, 0.8f);
+                    const glm::vec3 chest = r.position() + glm::vec3{0.f, 1.0f, 0.f};
+                    g_particles.burst(chest, 10, 6.0f, 1.0f, 0.45f, 0.07f,
+                                      MaterialId::Ember, gf::game::ParticleKind::Spark);
+                }
+                r.update(gf::game::PlayerController::kFixedDt,
+                         g_player.position(), g_player.iFramesActive());
+                if (r.consumeAttackHit()) {
+                    if (g_player.parryActive()) {
+                        g_player.onParrySuccess();
+                        r.staggered();
+                        g_audio.play(gf::audio::SoundId::HitParry, 0.9f);
+                        const glm::vec3 mid = (g_player.position() + r.position()) * 0.5f
+                                            + glm::vec3{0.f, 1.0f, 0.f};
+                        g_particles.burst(mid, 8, 3.0f, 0.7f, 0.8f, 0.09f,
+                                          MaterialId::Magic, gf::game::ParticleKind::Mote);
+                    } else {
+                        g_player.takeDamage(10.0f);
+                        g_audio.play(gf::audio::SoundId::PlayerHurt, 0.85f);
+                        g_particles.burst(g_player.position() + glm::vec3{0.f, 1.0f, 0.f},
+                                          6, 5.0f, 0.9f, 0.45f, 0.06f,
+                                          MaterialId::Ember, gf::game::ParticleKind::Spark);
+                    }
+                }
+                if (!r.alive() && g_prevRaidAlive[i]) {
+                    g_audio.play(gf::audio::SoundId::DummyDeath, 0.9f);
+                    const glm::vec3 pos = r.position() + glm::vec3{0.f, 0.8f, 0.f};
+                    g_particles.burst(pos, 24, 7.0f, 1.2f, 0.9f, 0.10f,
+                                      MaterialId::Ember, gf::game::ParticleKind::Ember);
+                }
+                g_prevRaidAlive[i] = r.alive();
+            }
+
             // --- Arcane bolt (G): cast, flight, dummy hit, mote trail ------
             {
                 constexpr float kDt = gf::game::PlayerController::kFixedDt;
@@ -603,8 +650,28 @@ int main(int argc, char** argv) {
             // Arcane bolts: glowing octahedron gems in flight.
             Mesh boltMesh;
             g_bolts.buildMesh(boltMesh);
-            scene.setDynamicMeshes({std::move(playerMesh), std::move(dummyMesh),
-                                    std::move(partMesh), std::move(boltMesh)});
+            // Raiders: mannequin silhouettes rotated to their yaw, flesh
+            // material, Magic flash while hit-flash frames or dead.
+            std::vector<Mesh> dyn;
+            dyn.reserve(8);
+            dyn.push_back(std::move(playerMesh));
+            dyn.push_back(std::move(dummyMesh));
+            for (const gf::combat::Raider& r : g_raid) {
+                Mesh rm = dummyTemplate;
+                const float cy = std::cos(r.yaw());
+                const float sy = std::sin(r.yaw());
+                const bool flash = r.flashFrames() > 0 || !r.alive();
+                for (auto& v : rm.Vertices) {
+                    const glm::vec3 p = v.Position;
+                    v.Position = glm::vec3{cy * p.x - sy * p.z, p.y, sy * p.x + cy * p.z}
+                               + r.position();
+                    v.Material = flash ? MaterialId::Magic : MaterialId::Flesh;
+                }
+                dyn.push_back(std::move(rm));
+            }
+            dyn.push_back(std::move(partMesh));
+            dyn.push_back(std::move(boltMesh));
+            scene.setDynamicMeshes(std::move(dyn));
             scene.uploadDynamic();
         }
         if (loopIter < 5)
