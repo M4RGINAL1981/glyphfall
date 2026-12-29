@@ -85,24 +85,27 @@ int rampFor(int mat, int level) {
 // `breath` adds a time-driven scale pulse (used by magic / water).
 void organicParams(int mat, out float rotAmp, out float scMin, out float scSpan,
                    out float offAmp, out float breath) {
+  // Readability pass (2026-12-29): rot/off amplitudes cut ~2x so glyphs stay
+  // near-grid and legible; scale ranges tightened so glyphs never overlap
+  // neighbouring cells into white blocks.
   if (mat == MAT_METAL) {
-    rotAmp = 0.30; scMin = 0.75; scSpan = 0.35; offAmp = 0.18; breath = 0.0;
+    rotAmp = 0.15; scMin = 0.85; scSpan = 0.12; offAmp = 0.08; breath = 0.0;
   } else if (mat == MAT_MOSS) {
-    rotAmp = 1.10; scMin = 0.50; scSpan = 0.95; offAmp = 0.55; breath = 0.04;
+    rotAmp = 0.45; scMin = 0.80; scSpan = 0.16; offAmp = 0.15; breath = 0.04;
   } else if (mat == MAT_WATER) {
-    rotAmp = 0.85; scMin = 0.60; scSpan = 0.60; offAmp = 0.60; breath = 0.06;
+    rotAmp = 0.35; scMin = 0.80; scSpan = 0.16; offAmp = 0.15; breath = 0.06;
   } else if (mat == MAT_MAGIC) {
-    rotAmp = 0.95; scMin = 0.65; scSpan = 0.70; offAmp = 0.35; breath = 0.10;
+    rotAmp = 0.40; scMin = 0.80; scSpan = 0.16; offAmp = 0.10; breath = 0.10;
   } else if (mat == MAT_WOOD) {
-    rotAmp = 0.45; scMin = 0.65; scSpan = 0.55; offAmp = 0.30; breath = 0.0;
+    rotAmp = 0.20; scMin = 0.85; scSpan = 0.12; offAmp = 0.08; breath = 0.0;
   } else if (mat == MAT_FLESH) {
-    rotAmp = 0.90; scMin = 0.60; scSpan = 0.65; offAmp = 0.40; breath = 0.03;
+    rotAmp = 0.35; scMin = 0.80; scSpan = 0.16; offAmp = 0.10; breath = 0.03;
   } else if (mat == MAT_GROUND) {
-    rotAmp = 1.30; scMin = 0.45; scSpan = 0.80; offAmp = 0.55; breath = 0.0;
+    rotAmp = 0.50; scMin = 0.78; scSpan = 0.18; offAmp = 0.15; breath = 0.0;
   } else if (mat == MAT_EMBER) {
-    rotAmp = 0.60; scMin = 0.50; scSpan = 0.50; offAmp = 0.30; breath = 0.08;
+    rotAmp = 0.25; scMin = 0.80; scSpan = 0.14; offAmp = 0.08; breath = 0.08;
   } else { // stone
-    rotAmp = 0.55; scMin = 0.65; scSpan = 0.60; offAmp = 0.35; breath = 0.0;
+    rotAmp = 0.25; scMin = 0.82; scSpan = 0.14; offAmp = 0.10; breath = 0.0;
   }
 }
 
@@ -167,7 +170,7 @@ void main() {
   lum = pow(lum, 0.66); // gamma lift so mid/dark cells still read as glyphs
 
   if (mat == MAT_MAGIC) {
-    lum = min(1.0, lum * 1.8 + 0.25); // FX always read bright
+    lum = min(0.95, lum * 1.15 + 0.10); // FX read bright, but no longer clip to pure white
   } else if (mat == MAT_WATER) {
     // animated shimmer shifts the ramp up/down over time
     lum += 0.10 * sin(uBO.time * 2.0 + uvCenter.x * 37.0 + uvCenter.y * 23.0);
@@ -192,9 +195,9 @@ void main() {
   int slot = rampFor(mat, level);
 
   vec3 glyphColor = tinted;
-  if (mat == MAT_MAGIC) glyphColor = mix(tinted, vec3(0.75, 0.95, 1.0), 0.45) * 1.3;
+  if (mat == MAT_MAGIC) glyphColor = mix(tinted, vec3(0.75, 0.95, 1.0), 0.45) * 1.05;
   if (mat == MAT_WATER) glyphColor = mix(tinted, vec3(0.35, 0.65, 0.9), 0.35);
-  if (mat == MAT_EMBER) glyphColor = mix(tinted, vec3(1.0, 0.55, 0.18), 0.75) * 1.5;
+  if (mat == MAT_EMBER) glyphColor = mix(tinted, vec3(1.0, 0.55, 0.18), 0.75) * 1.15;
 
   // Organic, non-grid glyph placement: every glyph instance gets its own
   // rotation, scale and position jitter from stable per-cell hashes. Two
@@ -233,19 +236,20 @@ void main() {
                        offAmp,
                        1.0);
 
-  // Ghost instance: neighbouring ramp level, bigger, fainter, wider jitter —
-  // gives the layered "characters stacked on each other" look. Skipped on dim
-  // cells so dark areas stay clean.
-  if (level >= 2) {
-    int slot2 = rampFor(mat, clamp(level + (s4 < 0.5 ? -1 : 1), 0, 9));
-    float g = glyphAt(slot2, uvJ,
-                      vec4(s3, s4, s1, s0),
-                      rotAmp * 1.6,
-                      scMin * 1.8 * scPulse, scSpan * 0.7,
-                      offAmp * 1.2,
-                      0.55);
-    mask = max(mask, g);
-  }
+  // Ghost layer DISABLED (readability pass, 2026-12-29): the second overlapping
+  // instance at level >= 2 merged glyphs into white blocks / unreadable mush.
+  // Kept in source (dead) for a possible re-enable once the main grid reads clean.
+  // if (level >= 2) {
+  //   int slot2 = rampFor(mat, clamp(level + (s4 < 0.5 ? -1 : 1), 0, 9));
+  //   float g = glyphAt(slot2, uvJ,
+  //                     vec4(s3, s4, s1, s0),
+  //                     rotAmp * 1.6,
+  //                     scMin * 1.8 * scPulse, scSpan * 0.7,
+  //                     offAmp * 1.2,
+  //                     0.55);
+  //   mask = max(mask, g);
+  // }
+  // s4 remains used by the breath pulse above, so no (void) is required.
 
   outColor = vec4(glyphColor * clamp(mask, 0.0, 1.0), 1.0);
 }

@@ -37,6 +37,7 @@
 namespace gf = glyphfall;
 
 bool g_showScene = false; // TEMP DEBUG: raw scene without ASCII (toggle F3)
+// initialized from GF_SHOW_F3 below (main.cpp statics live in same TU)
 gf::ui::HudOverlay g_hud;  // HUD overlay (defined here, used by PumpEvents)
 gf::audio::AudioBus g_audio; // procedural SFX bus (miniaudio)
 gf::game::ParticleSystem g_particles; // CPU-simmed billboard cinders/motes
@@ -90,6 +91,7 @@ float     g_camDistGoal = 26.f;  // wheel target
 // GF_CAM_TARGET="x y z" and GF_CAM_DIST set the starting framing.
 bool      g_camFree   = std::getenv("GF_CAM_FREE") != nullptr;
 static void applyCameraDebugOverrides() {
+  if (std::getenv("GF_SHOW_F3")) g_showScene = true; // headless F3 equivalent
   if (const char* cd = std::getenv("GF_CAM_DIST")) {
     g_camDist = g_camDistGoal = static_cast<float>(std::atof(cd));
   }
@@ -360,12 +362,152 @@ int main(int argc, char** argv) {
     auto prev = clock::now();
     bool running = true;
     int frames = 0;
+    // TEMP DEBUG: GF_FRAMES=N exits the loop after N iterations (headless smoke).
+    const int g_frameLimit = []() {
+        if (const char* v = std::getenv("GF_FRAMES")) {
+            const int n = std::atoi(v);
+            if (n > 0) return n;
+        }
+        return 0;
+    }();
     double fpsAccum = 0.0;
     float elapsed = 0.0f;
     uint32_t currentImage = 0;
     bool imageAcquired = false;
     int loopIter = 0;
     int acquireOutdated = 0;
+
+    // TEMP DEBUG: copy the final swapchain image to the host and write a P6 PPM,
+    // so the ASCII output (and HUD) can be inspected without a screen grab.
+    auto dumpSwapchainFrame = [&ctx](uint32_t image, VkExtent2D ext,
+                                     VkFormat fmt, const char* path) {
+        if (fmt != VK_FORMAT_B8G8R8A8_UNORM && fmt != VK_FORMAT_B8G8R8A8_SRGB) {
+            GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: unsupported fmt %s",
+                         ctx.formatName(fmt));
+            return;
+        }
+        const VkDeviceSize size = static_cast<VkDeviceSize>(ext.width) * ext.height * 4;
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer cb = VK_NULL_HANDLE;
+        auto cleanup = [&]() {
+            if (cb != VK_NULL_HANDLE) vkFreeCommandBuffers(ctx.device(), pool, 1, &cb);
+            if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(ctx.device(), pool, nullptr);
+            if (buf != VK_NULL_HANDLE) vkDestroyBuffer(ctx.device(), buf, nullptr);
+            if (mem != VK_NULL_HANDLE) vkFreeMemory(ctx.device(), mem, nullptr);
+        };
+        {
+            VkBufferCreateInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bi.size = size;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            VkMemoryRequirements mr{};
+            const VkResult br = vkCreateBuffer(ctx.device(), &bi, nullptr, &buf);
+            if (br != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: buffer create failed");
+                cleanup();
+                return;
+            }
+            vkGetBufferMemoryRequirements(ctx.device(), buf, &mr);
+            const uint32_t mt = ctx.findMemoryType(mr.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            VkMemoryAllocateInfo ai{};
+            ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            ai.allocationSize = mr.size;
+            ai.memoryTypeIndex = mt;
+            if (vkAllocateMemory(ctx.device(), &ai, nullptr, &mem) != VK_SUCCESS ||
+                vkBindBufferMemory(ctx.device(), buf, mem, 0) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: memory alloc failed");
+                cleanup();
+                return;
+            }
+            VkCommandPoolCreateInfo pi{};
+            pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            pi.queueFamilyIndex = ctx.graphicsQueueFamily();
+            pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            VkCommandBufferAllocateInfo cai{};
+            cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cai.commandPool = VK_NULL_HANDLE;
+            cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cai.commandBufferCount = 1;
+            if (vkCreateCommandPool(ctx.device(), &pi, nullptr, &pool) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: pool create failed");
+                cleanup();
+                return;
+            }
+            cai.commandPool = pool;
+            if (vkAllocateCommandBuffers(ctx.device(), &cai, &cb) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: cb alloc failed");
+                cleanup();
+                return;
+            }
+            VkCommandBufferBeginInfo bi2{};
+            bi2.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi2.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(cb, &bi2);
+            // swapchain image is in PRESENT_SRC layout after the render pass.
+            VkImageMemoryBarrier bar{};
+            bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            bar.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            bar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; // render pass writes
+            bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            bar.image = ctx.swapchainImages()[image];
+            bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cb,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &bar);
+            VkBufferImageCopy copy{};
+            copy.bufferRowLength = ext.width;
+            copy.bufferImageHeight = ext.height;
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageOffset = {0, 0, 0};
+            copy.imageExtent = {ext.width, ext.height, 1};
+            vkCmdCopyImageToBuffer(cb, ctx.swapchainImages()[image],
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &copy);
+            VkImageMemoryBarrier back{};
+            back = bar;
+            back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            back.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            back.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+            vkCmdPipelineBarrier(cb,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &back);
+            vkEndCommandBuffer(cb);
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cb;
+            if (vkQueueSubmit(ctx.graphicsQueue(), 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+                GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: submit failed");
+                cleanup();
+                return;
+            }
+            vkQueueWaitIdle(ctx.graphicsQueue());
+            void* mapped = nullptr;
+            if (vkMapMemory(ctx.device(), mem, 0, size, 0, &mapped) == VK_SUCCESS) {
+                FILE* f = nullptr;
+                if (fopen_s(&f, path, "wb") == 0 && f) {
+                    fprintf(f, "P6\n%d %d\n255\n", ext.width, ext.height);
+                    // BGRA -> RGB
+                    const uint8_t* px = static_cast<const uint8_t*>(mapped);
+                    for (VkDeviceSize i = 0; i < ext.width * ext.height; ++i) {
+                        fputc(px[i * 4 + 2], f);
+                        fputc(px[i * 4 + 1], f);
+                        fputc(px[i * 4 + 0], f);
+                    }
+                    fclose(f);
+                    GF_LOG_INFO("boot", "swapchain dumped to %s (%ux%u)", path, ext.width, ext.height);
+                } else {
+                    GF_LOG_ERROR("vulkan", "dumpSwapchainFrame: cannot open %s", path);
+                }
+                vkUnmapMemory(ctx.device(), mem);
+            }
+        }
+        cleanup();
+    };
 
     GF_LOG_INFO("boot", "Entering main loop");
     while (running) {
@@ -493,8 +635,8 @@ int main(int argc, char** argv) {
             g_prevDummyAlive = g_dummy.alive();
 
             // --- Raiders: chase, swing, take the same HitEvents ------------
-            for (size_t i = 0; i < g_raid.size(); ++i) {
-                gf::combat::Raider& r = g_raid[i];
+            for (size_t ri = 0; ri < g_raid.size(); ++ri) {
+                gf::combat::Raider& r = g_raid[ri];
                 if (hit.valid && r.takeHit(hit)) {
                     g_audio.play(gf::audio::SoundId::HitFlesh, 0.8f);
                     const glm::vec3 chest = r.position() + glm::vec3{0.f, 1.0f, 0.f};
@@ -550,15 +692,15 @@ int main(int argc, char** argv) {
                     g_particles.burst(origin, 6, 2.0f, 0.6f, 0.5f, 0.06f,
                                       MaterialId::Magic, gf::game::ParticleKind::Mote);
                 }
-                glm::vec3 hitPos{};
-                bool hit = false;
+                glm::vec3 boltHitPos{};
+                bool boltHit = false;
                 g_bolts.update(kDt, g_dummy.position() + glm::vec3{0.f, 1.0f, 0.f},
-                               0.6f, hitPos, hit);
-                if (hit) {
-                    const gf::game::HitEvent bh{hitPos, 1.0f, 16.0f, 2.5f, true};
+                               0.6f, boltHitPos, boltHit);
+                if (boltHit) {
+                    const gf::game::HitEvent bh{boltHitPos, 1.0f, 16.0f, 2.5f, true};
                     if (g_dummy.takeHit(bh)) {
                         g_audio.play(gf::audio::SoundId::HitParry, 0.7f);
-                        g_particles.burst(hitPos, 14, 5.0f, 0.8f, 0.6f, 0.08f,
+                        g_particles.burst(boltHitPos, 14, 5.0f, 0.8f, 0.6f, 0.08f,
                                           MaterialId::Magic, gf::game::ParticleKind::Mote);
                     }
                 }
@@ -576,10 +718,10 @@ int main(int argc, char** argv) {
                 const auto st = g_player.state();
                 if (st != g_prevPlayerState) {
                     using PS = gf::game::PlayerState;
-                    using SID = gf::audio::SoundId;
-                    if (st == PS::Roll) g_audio.play(SID::Roll, 0.8f);
-                    else if (st == PS::Attack) g_audio.play(SID::AttackSwing, 0.7f);
-                    else if (st == PS::Dead) g_audio.play(SID::PlayerDeath, 0.9f);
+                    using ASID = gf::audio::SoundId;
+                    if (st == PS::Roll) g_audio.play(ASID::Roll, 0.8f);
+                    else if (st == PS::Attack) g_audio.play(ASID::AttackSwing, 0.7f);
+                    else if (st == PS::Dead) g_audio.play(ASID::PlayerDeath, 0.9f);
                     g_prevPlayerState = st;
                 }
                 const glm::vec3 pp = g_player.position();
@@ -626,20 +768,20 @@ int main(int argc, char** argv) {
             Mesh playerMesh = playerTemplate;
             const float squash = g_player.rollSquash();
             const float yScale = 1.0f - 0.35f * squash;
-            const float cy = std::cos(g_player.yaw());
-            const float sy = std::sin(g_player.yaw());
+            const float playerCy = std::cos(g_player.yaw());
+            const float playerSy = std::sin(g_player.yaw());
             for (auto& v : playerMesh.Vertices) {
                 const glm::vec3 p = v.Position;
-                v.Position = glm::vec3{cy * p.x - sy * p.z, p.y * yScale, sy * p.x + cy * p.z}
+                v.Position = glm::vec3{playerCy * p.x - playerSy * p.z, p.y * yScale, playerSy * p.x + playerCy * p.z}
                            + g_player.position();
             }
             // Dummy: translate to its position; flash Magic material while
             // hit or dead so the ASCII pass pops it.
             Mesh dummyMesh = dummyTemplate;
-            const bool flash = g_dummy.flashFrames() > 0 || !g_dummy.alive();
+            const bool dummyFlash = g_dummy.flashFrames() > 0 || !g_dummy.alive();
             for (auto& v : dummyMesh.Vertices) {
                 v.Position += g_dummy.position();
-                if (flash) v.Material = MaterialId::Magic;
+                if (dummyFlash) v.Material = MaterialId::Magic;
             }
             // Particles: camera-facing billboards merged into the dynamic mesh.
             Mesh partMesh;
@@ -658,14 +800,14 @@ int main(int argc, char** argv) {
             dyn.push_back(std::move(dummyMesh));
             for (const gf::combat::Raider& r : g_raid) {
                 Mesh rm = dummyTemplate;
-                const float cy = std::cos(r.yaw());
-                const float sy = std::sin(r.yaw());
-                const bool flash = r.flashFrames() > 0 || !r.alive();
+                const float rcy = std::cos(r.yaw());
+                const float rsy = std::sin(r.yaw());
+                const bool rflash = r.flashFrames() > 0 || !r.alive();
                 for (auto& v : rm.Vertices) {
                     const glm::vec3 p = v.Position;
-                    v.Position = glm::vec3{cy * p.x - sy * p.z, p.y, sy * p.x + cy * p.z}
+                    v.Position = glm::vec3{rcy * p.x - rsy * p.z, p.y, rsy * p.x + rcy * p.z}
                                + r.position();
-                    v.Material = flash ? MaterialId::Magic : MaterialId::Flesh;
+                    v.Material = rflash ? MaterialId::Magic : MaterialId::Flesh;
                 }
                 dyn.push_back(std::move(rm));
             }
@@ -828,6 +970,11 @@ int main(int argc, char** argv) {
                     vkDeviceWaitIdle(ctx.device());
                     scene.dumpHDR(hdrDumpPath);
                 }
+                // TEMP DEBUG: one-shot post-ASCII swapchain dump.
+                if (const char* asciiDumpPath = std::getenv("GF_DUMP_ASCII")) {
+                    dumpSwapchainFrame(currentImage, ctx.swapchainExtent(),
+                                       ctx.surfaceFormat().format, asciiDumpPath);
+                }
             }
 
             const VkSwapchainKHR sc = ctx.swapchain();
@@ -866,6 +1013,11 @@ int main(int argc, char** argv) {
 
         ++frames;
         ++loopIter;
+        if (g_frameLimit > 0 && loopIter >= g_frameLimit) {
+            GF_LOG_INFO("boot", "GF_FRAMES=%d reached, exiting", g_frameLimit);
+            running = false;
+            break;
+        }
         if (loopIter % 300 == 0)
             GF_LOG_INFO("perf", "loop alive: iter=%d frames=%d acquireOutdated=%d", loopIter, frames, acquireOutdated);
         fpsAccum += dt;

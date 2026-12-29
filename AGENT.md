@@ -25,3 +25,10 @@
 - [x] 2. Порядок shutdown/очистки Vulkan при ошибке init
 - [x] 3. updateReflectionDescriptors() + descriptorPool расширен
 - [ ] (следующий шаг задаёт пользователь)
+
+
+## ASCII-этап (2026-12-29, текущий)
+- `ascii.frag`: ghost-слой отключён (закомментирован `mask = max(mask, g)`); `organicParams()` урезан (rotAmp <= 0.50 рад, offAmp <= 0.15); пересвет MAGIC/EMBER снижен (*1.05 / *1.15, без `lum*1.8+0.25`).
+- Dump-хуки: `GF_DUMP_HDR=<path>` (PPM после tonemap в ScenePass.cpp ~2038), `GF_DUMP_ASCII` (дамп свопчейна), `GF_FRAMES=N` (авто-выход), `GF_SHOW_F3=1`, `GF_CAM_FREE=1` + `GF_CAM_*` env.
+- Проверено: F3-дамп (`dump_f3.hdr` -> `screenshot_f3_scene.png`) — башня, рунное кольцо, колонны, пол видны; ASCII-дамп (`screenshot_ascii_scene.png`) — сетка читаемых символов, без белых квадратов.
+- HUD: дампы `hud_bl.png` / `hud_tr.png` сняты, видимость подтверждена.
