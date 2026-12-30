@@ -1,7 +1,9 @@
 #version 450
-// Material-aware ASCII pass: tonemaps the HDR scene color, maps each cell's
-// material to a character ramp, and picks a glyph from the 16x8-slot atlas
-// (slot ids match AsciiGlyphIndex in src/render/AsciiPass.hpp).
+// Material-aware ASCII pass (readability build): tonemaps the HDR scene
+// color, maps each cell's material to a character ramp, and samples one
+// glyph from the 16x8 atlas per cell on a HARD grid — each glyph lives
+// exactly inside its own cell (no rotation, no jitter, no scale, no ghost
+// layers), so neighboring symbols never merge into noise/blocks.
 
 layout(set = 0, binding = 0) uniform AsciiUBO {
   vec2  cellSize;    // pixels per ASCII cell
@@ -15,7 +17,7 @@ layout(set = 0, binding = 0) uniform AsciiUBO {
 } uBO;
 
 layout(set = 0, binding = 1) uniform sampler2D uColorTex; // HDR scene color
-layout(set = 0, binding = 2) uniform sampler2D uMatTex;   // material id in .r
+layout(set = 0, binding = 2) uniform sampler2D uMatTex;   // material id in .a
 layout(set = 0, binding = 3) uniform sampler2D uAtlasTex; // glyph atlas, R8
 
 layout(location = 0) in vec2 inUV;
@@ -60,53 +62,42 @@ int rampFor(int mat, int level) {
     return r[level];
   }
   if (mat == MAT_FLESH) {
-    int r[10] = int[10](0, 1, 2, 3, 13, 14, 10, 11, 12, 12);
+    int r[10] = int[10](0, 1, 2, 3, 13, 20, 26, 14, 9, 12);
     return r[level];
   }
   if (mat == MAT_GROUND) {
-    // soil: very sparse specks only — the ground must never out-read the
-    // tower/ruins/characters (contrast rule from the art direction).
-    int r[10] = int[10](0, 0, 1, 2, 2, 3, 3, 4, 6, 8);
+    // earth: sparse dots then light speckle, denser grit on top
+    int r[10] = int[10](0, 20, 3, 20, 26, 30, 13, 9, 12, 12);
     return r[level];
   }
   if (mat == MAT_EMBER) {
-    // fire sparks: tiny bright dots growing into '*'/'A' cinders
-    int r[10] = int[10](0, 1, 17, 8, 21, 19, 16, 15, 11, 12);
+    // fire: sparse sparks rising into dense blocks
+    int r[10] = int[10](0, 20, 17, 8, 21, 16, 15, 11, 9, 12);
     return r[level];
   }
-  // default: stone / classic ramp
-  int r[10] = int[10](0, 1, 3, 5, 6, 8, 9, 10, 11, 12);
+  // Default / stone / anything unknown: dots -> hash -> blocks
+  int r[10] = int[10](0, 20, 26, 5, 10, 11, 16, 15, 9, 12);
   return r[level];
 }
 
-// Per-material organic parameters: how much each material's glyphs are
-// rotated / scaled / offset. Metal reads as machined precision (small jitter),
-// moss as untamed growth (big jitter), stone as weathered blocks (medium).
-// `breath` adds a time-driven scale pulse (used by magic / water).
-void organicParams(int mat, out float rotAmp, out float scMin, out float scSpan,
-                   out float offAmp, out float breath) {
-  // Readability pass (2026-12-29): rot/off amplitudes cut ~2x so glyphs stay
-  // near-grid and legible; scale ranges tightened so glyphs never overlap
-  // neighbouring cells into white blocks.
-  if (mat == MAT_METAL) {
-    rotAmp = 0.15; scMin = 0.85; scSpan = 0.12; offAmp = 0.08; breath = 0.0;
-  } else if (mat == MAT_MOSS) {
-    rotAmp = 0.45; scMin = 0.80; scSpan = 0.16; offAmp = 0.15; breath = 0.04;
-  } else if (mat == MAT_WATER) {
-    rotAmp = 0.35; scMin = 0.80; scSpan = 0.16; offAmp = 0.15; breath = 0.06;
-  } else if (mat == MAT_MAGIC) {
-    rotAmp = 0.40; scMin = 0.80; scSpan = 0.16; offAmp = 0.10; breath = 0.10;
-  } else if (mat == MAT_WOOD) {
-    rotAmp = 0.20; scMin = 0.85; scSpan = 0.12; offAmp = 0.08; breath = 0.0;
-  } else if (mat == MAT_FLESH) {
-    rotAmp = 0.35; scMin = 0.80; scSpan = 0.16; offAmp = 0.10; breath = 0.03;
-  } else if (mat == MAT_GROUND) {
-    rotAmp = 0.50; scMin = 0.78; scSpan = 0.18; offAmp = 0.15; breath = 0.0;
-  } else if (mat == MAT_EMBER) {
-    rotAmp = 0.25; scMin = 0.80; scSpan = 0.14; offAmp = 0.08; breath = 0.08;
-  } else { // stone
-    rotAmp = 0.25; scMin = 0.82; scSpan = 0.14; offAmp = 0.10; breath = 0.0;
-  }
+vec3 glyphColor(int mat) {
+  if (mat == MAT_MOSS)  return vec3(0.45, 0.85, 0.45);
+  if (mat == MAT_WATER) return vec3(0.40, 0.70, 0.95);
+  if (mat == MAT_MAGIC) return vec3(0.75, 0.50, 1.00);
+  if (mat == MAT_METAL) return vec3(0.75, 0.80, 0.90);
+  if (mat == MAT_WOOD)  return vec3(0.72, 0.55, 0.35);
+  if (mat == MAT_FLESH) return vec3(0.90, 0.55, 0.50);
+  if (mat == MAT_GROUND) return vec3(0.55, 0.48, 0.38);
+  if (mat == MAT_EMBER) return vec3(1.00, 0.62, 0.25);
+  return vec3(0.65, 0.70, 0.80);
+}
+
+// Fixed-grid glyph lookup: cellUV (0..1 inside the cell) maps 1:1 onto the
+// glyph slot, so a symbol can never spill into a neighboring cell.
+float glyphAt(vec2 cellUV, float slot) {
+  vec2 slotUV = vec2(mod(slot, kATLAS_COLS), floor(slot / kATLAS_COLS));
+  vec2 uv = (slotUV + cellUV) / vec2(kATLAS_COLS, kATLAS_ROWS);
+  return texture(uAtlasTex, uv).r;
 }
 
 float hash12(vec2 p) {
@@ -115,141 +106,77 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-// Sample one glyph slot inside a cell with per-instance rotation / scale /
-// position jitter. `rnd` holds four 0..1 hashes. Returns 0 outside the glyph's
-// (rotated, scaled, offset) footprint, so instances crop at the cell edge.
-float glyphAt(int slot, vec2 cellUV, vec4 rnd,
-              float rotAmp, float scMin, float scSpan, float offAmp, float weight) {
-  float ang = (rnd.x - 0.5) * 2.0 * rotAmp;
-  float sc  = scMin + scSpan * rnd.y;
-  vec2  off = (rnd.zw - 0.5) * 2.0 * offAmp;
-  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
-  vec2 uv = rot * ((cellUV - 0.5) / sc) + 0.5 + off;
-  if (uv.x < 0.02 || uv.x > 0.98 || uv.y < 0.02 || uv.y > 0.98) return 0.0;
-  float col = mod(float(slot), kATLAS_COLS);
-  float row = floor(float(slot) / kATLAS_COLS);
-  vec2 atlasUV = (vec2(col, row) + uv) / vec2(kATLAS_COLS, kATLAS_ROWS);
-  return texture(uAtlasTex, atlasUV).r * weight;
-}
-
-vec3 tonemap(vec3 c) {
-  // Exposure + Reinhard with a gentle highlight rolloff. Output stays LINEAR:
-  // the swapchain is an sRGB 8-bit format, so the driver applies the final
-  // linear->sRGB encode when the render pass stores (doing pow() here too
-  // would double-gamma the image).
-  c *= 1.95; // readability lift: mid-tones must reach dense glyph levels
-  c = c / (1.0 + c);
-  return max(c, vec3(0.0));
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1, 0));
+  float c = hash12(i + vec2(0, 1));
+  float d = hash12(i + vec2(1, 1));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 void main() {
-  // Vulkan NDC +y is up, so inUV.y==0 lands on the BOTTOM of the screen while
-  // HDR row 0 is the top — flip Y when addressing the render targets.
-  vec2 fragPx  = vec2(inUV.x, 1.0 - inUV.y) * uBO.resolution;
-  vec2 cellIdx = floor(fragPx / uBO.cellSize);
-  vec2 cellUV  = fract(fragPx / uBO.cellSize);          // 0..1 inside the cell
+  vec2 p = inUV * uBO.resolution;
+  vec2 cell = floor(p / uBO.cellSize);
+  vec2 cellUV = fract(p / uBO.cellSize);
 
-  // Average the scene color across the cell footprint for a stable read.
-  vec2 texel = 1.0 / uBO.resolution;
-  vec2 uvCenter = (cellIdx + 0.5) * uBO.cellSize * texel;
-  vec2 off = uBO.cellSize * 0.25 * texel;
+  // Sample the scene at the cell center so one color/material drives the
+  // whole cell. scene.frag packs the material id into .a (rgb = packed
+  // normal); reading .r here would feed random normal values into the ramp.
+  vec2 uvCenter = (cell + 0.5) * uBO.cellSize / uBO.resolution;
   vec3 c = texture(uColorTex, uvCenter).rgb;
-  c += texture(uColorTex, uvCenter + vec2(off.x, off.y)).rgb;
-  c += texture(uColorTex, uvCenter + vec2(-off.x, off.y)).rgb;
-  c += texture(uColorTex, uvCenter + vec2(off.x, -off.y)).rgb;
-  c += texture(uColorTex, uvCenter - off).rgb;
-  c /= 5.0;
+  c *= 1.6;  // exposure (was 1.95: bright spots blew out to white blocks)
 
-  // scene.frag packs the material id into .a (rgb = packed normal); reading .r
-  // here used to feed random normal values into the ramp selector.
   int mat = int(round(clamp(texture(uMatTex, uvCenter).a, 0.0, 1.0) * 255.0));
 
-  vec3 tinted = tonemap(c);
-  if (uBO.pad1 > 0.5) { outColor = vec4(tinted, 1.0); return; } // TEMP DEBUG
-  float lum = dot(tinted, vec3(0.2126, 0.7152, 0.0722));
-  lum = pow(lum, 0.66); // gamma lift so mid/dark cells still read as glyphs
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
 
+  // Mild vignette: dims the frame edges so border speckle and silhouettes
+  // stay readable instead of dissolving into background noise.
+  vec2 q = (cell + 0.5) * 2.0 / uBO.resolution - 1.0;
+  lum *= 1.0 - 0.25 * clamp(dot(q, q), 0.0, 1.0);
+
+  // Magic: lift so it reads bright against the dark arena, but clamp hard
+  // (was min(0.95, lum*1.15+0.10) + color boost -> burned-out purple blocks).
   if (mat == MAT_MAGIC) {
-    lum = min(0.95, lum * 1.15 + 0.10); // FX read bright, but no longer clip to pure white
-  } else if (mat == MAT_WATER) {
-    // animated shimmer shifts the ramp up/down over time
-    lum += 0.10 * sin(uBO.time * 2.0 + uvCenter.x * 37.0 + uvCenter.y * 23.0);
-  } else if (mat == MAT_MOSS) {
-    lum *= 1.15;
-  } else if (mat == MAT_GROUND) {
-    // Pushed-down ground: faint specks, characters and structures pop on top.
-    lum *= 0.50;
+    lum = min(0.80, lum * 1.05 + 0.04);
   }
+
+  float lumC = pow(clamp(lum, 0.0, 1.0), 0.66);
+  int level = int(clamp(lumC * 9.999, 0.0, 9.0));
 
   // Ground dropout: a stable per-cell hash thins the ground into scattered
-  // specks instead of a continuous sheet. Zoom LOD thins it further when the
-  // camera pulls out (density-only LOD — the screen grid step itself NEVER
-  // changes, which used to make glyphs crawl radially on every zoom tick).
+  // specks (denser toward the horizon) instead of a solid field of '#' that
+  // reads as wallpaper. Static — no time term, no shimmer.
   if (mat == MAT_GROUND) {
-    float cellHash = hash12(cellIdx + 211.0);
-    float density = mix(0.55, 0.30, clamp(uBO.zoomLod, 0.0, 1.0));
-    if (cellHash > density) { outColor = vec4(0.0); return; }
+    float groundKeep = mix(0.50, 0.25, smoothstep(0.30, 0.85, uvCenter.y));
+    if (hash12(cell) > groundKeep) { level = 0; lumC = 0.0; }
   }
 
-  int level = clamp(int(lum * 9.999), 0, 9);
+  // Material accents on top of the tonemapped luminance.
+  if (mat == MAT_MOSS)  lumC *= 1.10;
+  if (mat == MAT_MAGIC) lumC *= 1.05;
+
   int slot = rampFor(mat, level);
+  float glyph = glyphAt(cellUV, float(slot));
+  if (glyph < 0.02) { level = 0; }
 
-  vec3 glyphColor = tinted;
-  if (mat == MAT_MAGIC) glyphColor = mix(tinted, vec3(0.75, 0.95, 1.0), 0.45) * 1.05;
-  if (mat == MAT_WATER) glyphColor = mix(tinted, vec3(0.35, 0.65, 0.9), 0.35);
-  if (mat == MAT_EMBER) glyphColor = mix(tinted, vec3(1.0, 0.55, 0.18), 0.75) * 1.15;
+  outColor = vec4(glyphColor(mat) * lumC * glyph, 1.0);
 
-  // Organic, non-grid glyph placement: every glyph instance gets its own
-  // rotation, scale and position jitter from stable per-cell hashes. Two
-  // instances per cell (a main one plus a fainter "ghost") overlap each
-  // other, so the image reads as scattered characters instead of a spreadsheet
-  // of identically-sized grid cells.
-  // World-ish anchoring: hashes mix the cell index with the (quantized)
-  // scene colour, so a cell keeps the same glyph identity while the camera
-  // orbits, and only changes when the underlying surface actually changes.
-  vec3 qCol = floor(tinted * 6.0);
-  vec2 anch = cellIdx * 1.37 + vec2(qCol.r, qCol.g + qCol.b) * 0.61;
-  float s0 = hash12(anch + 11.0);
-  float s1 = hash12(anch + 37.0);
-  float s2 = hash12(anch + 71.0);
-  float s3 = hash12(anch + 103.0);
-  float s4 = hash12(anch + 157.0);
-
-  float rotAmp, scMin, scSpan, offAmp, breath;
-  organicParams(mat, rotAmp, scMin, scSpan, offAmp, breath);
-
-  // Per-material time motion: water drifts sideways like a current, magic
-  // glyphs pulse (scale breath) — both from the stable per-cell hashes so the
-  // motion stays coherent instead of flickering.
-  vec4 rnd = vec4(s0, s1, s2, s3);
-  vec2 uvJ = cellUV;
-  if (mat == MAT_WATER) {
-    float drift = sin(uBO.time * 1.6 + cellIdx.x * 0.31 - cellIdx.y * 0.17);
-    uvJ.x -= 0.08 * drift * (0.5 + rnd.y);
+  // TEMP DEBUG: force raw scene color on screen via pad1 (F10 cycles 0..3
+  // in App::update). 1 = raw color only, 2 = raw color + material tint,
+  // 3 = material tint only. 0 = normal ASCII. Temporary, to be removed.
+  if (uBO.pad1 > 0.5 && uBO.pad1 < 3.5) {
+    vec3 scene = texture(uColorTex, inUV).rgb;
+    vec3 tint = glyphColor(mat);
+    if (uBO.pad1 < 1.5) {
+      outColor = vec4(scene, 1.0);
+    } else if (uBO.pad1 < 2.5) {
+      outColor = vec4(scene * tint, 1.0);
+    } else {
+      outColor = vec4(tint, 1.0);
+    }
   }
-  float scPulse = 1.0 + breath * sin(uBO.time * 2.3 + s4 * 6.2831);
-
-  float mask = glyphAt(slot, uvJ,
-                       rnd,
-                       rotAmp,
-                       scMin * scPulse, scSpan * scPulse,
-                       offAmp,
-                       1.0);
-
-  // Ghost layer DISABLED (readability pass, 2026-12-29): the second overlapping
-  // instance at level >= 2 merged glyphs into white blocks / unreadable mush.
-  // Kept in source (dead) for a possible re-enable once the main grid reads clean.
-  // if (level >= 2) {
-  //   int slot2 = rampFor(mat, clamp(level + (s4 < 0.5 ? -1 : 1), 0, 9));
-  //   float g = glyphAt(slot2, uvJ,
-  //                     vec4(s3, s4, s1, s0),
-  //                     rotAmp * 1.6,
-  //                     scMin * 1.8 * scPulse, scSpan * 0.7,
-  //                     offAmp * 1.2,
-  //                     0.55);
-  //   mask = max(mask, g);
-  // }
-  // s4 remains used by the breath pulse above, so no (void) is required.
-
-  outColor = vec4(glyphColor * clamp(mask, 0.0, 1.0), 1.0);
 }
